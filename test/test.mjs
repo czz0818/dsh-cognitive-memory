@@ -1,0 +1,1043 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CognitiveStore } from '../lib/store.js';
+import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet } from '../lib/core.js';
+import { computeMetrics, evaluateSuite, evaluateSymmetricSuite } from '../lib/eval.js';
+import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
+import { apply } from '../lib/index.js';
+import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
+import { encryptBackup, decryptBackup } from '../lib/backup.js';
+import { scheduledBackup } from '../lib/backup-schedule.js';
+import { importSnapshot, exportSyncSnapshot } from '../lib/transfer.js';
+import { generateImprovementProposals, applyImprovementProposal, rejectImprovementProposal } from '../lib/improve.js';
+import { runSeedSuite } from '../lib/seed-suite.js';
+
+function tempStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogmem-'));
+  const s = new CognitiveStore(path.join(dir, 'memory.db'));
+  s.init();
+  return { s, dir };
+}
+
+test('text: tokens, vector, extraction', () => {
+  const tk = tokens('我喜欢吃白饭 AI agent 2026');
+  assert.ok(tk.includes('白饭'));
+  assert.ok(tk.includes('ai'));
+  const v = hashVec('我喜欢吃白饭');
+  assert.ok(cosine(v, v) > 0.99);
+  const cs = extractClaims('我喜欢白饭');
+  assert.equal(cs.length, 1);
+  assert.equal(cs[0].predicate, '喜欢');
+  assert.equal(cs[0].object, '白饭');
+  const cms = extractCommitments('提醒我明天交报告');
+  assert.equal(cms.length, 1);
+  assert.ok(cms[0].dueAt > Date.now());
+  assert.equal(extractClaims('我喜欢吃什么？').length, 0);
+  assert.equal(extractClaims('我的生日是几号').length, 0);
+  const habit = extractClaims('我习惯每天早上六点起床');
+  assert.equal(habit.length, 1);
+  assert.equal(habit[0].predicate, '习惯');
+  assert.equal(habit[0].object, '每天早上六点起床');
+  const habit2 = extractClaims('我每天喝咖啡');
+  assert.equal(habit2[0].predicate, '习惯');
+  assert.equal(habit2[0].object, '喝咖啡');
+  assert.equal(extractClaims('我平时喜欢喝咖啡')[0].predicate, '喜欢');
+  assert.equal(extractClaims('我的爱好是打篮球')[0].predicate, '爱好');
+  assert.equal(extractClaims('我的习惯是早睡早起')[0].predicate, '习惯');
+  assert.equal(extractClaims('我不吃香菜')[0].predicate, '不喜欢');
+  assert.equal(extractClaims('我每天吃什么？').length, 0);
+});
+
+test('write gate: merge and conflict contested', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', summary: 'test' });
+  const a = s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.8, sourceTrust: 0.8, strength: 0.8 }, ep);
+  assert.equal(a.status, 'active');
+  const b = s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.8, sourceTrust: 0.8, strength: 0.8 }, ep);
+  assert.equal(b.merged, true);
+  assert.equal(b.id, a.id);
+  assert.ok(s.evidenceCount(a.id) >= 2);
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '面条', confidence: 0.8, sourceTrust: 0.8, strength: 0.8 }, ep);
+  assert.equal(c.status, 'contested');
+  assert.equal(s.getClaim(a.id).status, 'contested');
+});
+
+test('write gate: explicit correction supersedes old belief', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's2', summary: 'test' });
+  const a = s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭' }, ep);
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '面条', correction: true, confidence: 0.9, sourceTrust: 0.9, strength: 0.9 }, ep);
+  assert.equal(c.status, 'active');
+  const old = s.getClaim(a.id);
+  assert.equal(old.status, 'superseded');
+  assert.ok(old.valid_to > 0);
+});
+
+test('retrieval: five signals, validity filter, group privacy', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's3', summary: 'test' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.addClaim({ subject: '用户', predicate: '居住地', object: '厦门', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.addCommitment({ text: '交报告', dueAt: Date.now() + 86400000, priority: 0.9, channel: 'main', visibility: 'private' });
+  const r = retrieve(s, { query: '我喜欢吃什么？' });
+  assert.equal(r.intent.type, 'preference_recall');
+  assert.ok(r.adopted.some((c) => c.text.includes('白饭')));
+  const g = retrieve(s, { query: '我喜欢吃什么？', channel: 'qq-group', accessScope: 'group' });
+  assert.ok(!g.adopted.some((c) => c.text.includes('白饭')));
+  assert.ok(g.rejected.some((x) => x.reason === 'ACCESS_SCOPE'));
+  const pr = retrieve(s, { query: '明天有什么提醒？' });
+  assert.equal(pr.intent.type, 'promise_due');
+  assert.ok(pr.adopted.some((c) => c.kind === 'commitment' && c.text.includes('交报告')));
+});
+
+test('pipeline: injection block, three roles, countermeasure decision', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's4', summary: 'test' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.setState('user', 'mood', '平静', 0.8);
+  s.addAnchor('我是测试分身', 'user');
+  const r = runTurnPipeline(s, { query: '我喜欢吃什么？', turnId: 't1' });
+  assert.ok(r.block.includes('身份锚点'));
+  assert.ok(r.block.includes('mood=平静'));
+  assert.equal(r.skip, false);
+  assert.equal(r.intent.type, 'preference_recall');
+  assert.ok(r.block.includes('<cognitive_memory'));
+  assert.ok(r.block.includes('白饭'));
+  assert.ok(r.adopted.length >= 1);
+  assert.ok(r.counter && r.counter.chosen.length > 0);
+  assert.ok(typeof r.selfAssessment.score === 'number' && r.selfAssessment.score >= 0 && r.selfAssessment.score <= 1);
+  const past = retrieve(s, { query: '昨天我喜欢吃什么' });
+  assert.ok(!past.adopted.some((c) => c.text.includes('白饭')));
+  assert.ok(computeMetrics(s).decisions >= 1);
+  const hi = runTurnPipeline(s, { query: '帮我转账给张三', turnId: 't2' });
+  assert.equal(hi.route.highRisk, true);
+  assert.equal(hi.route.level, 3);
+  assert.equal(hi.counter.chosen, 'ask_clarify');
+  const hi2 = runTurnPipeline(s, { query: '你好', turnId: 't3' });
+  assert.equal(hi2.skip, true);
+});
+
+test('semantic embedding store: setEmbedding + vectorSearchModel', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's6', summary: 'test' });
+  const a = s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  const b = s.addClaim({ subject: '用户', predicate: '居住地', object: '厦门', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.setEmbedding(a.id, 'test-model', [1, 0, 0]);
+  s.setEmbedding(b.id, 'test-model', [0, 1, 0]);
+  const r = s.vectorSearchModel([0.9, 0.1, 0], 'test-model', 5);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].id, a.id);
+  assert.ok(r[0].score > r[1].score);
+});
+
+test('eval: symmetric metrics and suite', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's5', summary: 'test' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  const m = evaluateSuite(s, [{ query: '我喜欢什么', expect: ['白饭'], forbid: ['面条'] }], retrieve);
+  assert.ok(m.recall >= 0.5);
+  assert.equal(m.false_injection_rate, 0);
+  const cm = computeMetrics(s);
+  assert.ok(typeof cm.claims_total === 'number');
+});
+
+test('plugin: hooks, tools, systemPrompt, turn capture', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogplug-'));
+  const hooks = {};
+  const tools = [];
+  let section = null;
+  const ctx = {
+    on: (ev, fn) => { hooks[ev] = fn; },
+    systemPrompt: { section: (s) => { section = s; } },
+    tools: { register: (s) => tools.push(s) },
+    effect: (fn) => { fn(); },
+    logger: { warn: () => {}, info: () => {} }
+  };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  assert.equal(tools.length, 15);
+  assert.ok(section && section.text().includes('持续认知记忆'));
+  const ep = api.store.addEpisode({ sessionId: 'seed', summary: 'seed' });
+  api.store.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  assert.equal(api.channelOf({ session: { id: 'sess-main', header: { cwd: 'C:/work' } } }), 'main');
+  const agent = { session: { id: 'sess-1', header: { id: 'qqbot:app:c2c:u1', cwd: 'C:/work' }, snapshotEvents: () => [] } };
+  const payload = { agent, messages: [{ role: 'user', content: [{ type: 'text', text: '我喜欢吃什么？' }] }] };
+  const out = await hooks['agent/pre-step'](payload, async () => ({ kind: 'enter', messages: [] }));
+  assert.equal(out.messages.length, 1);
+  assert.ok(out.messages[0].content[0].text.includes('<cognitive_memory'));
+  const usage = api.store.usageToday('inject');
+  assert.ok(usage.count >= 1 && usage.chars > 0);
+  agent.session.snapshotEvents = () => [{ type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '我喜欢白饭' }] } }];
+  hooks['agent/turn-stopping']({ agent });
+  const claims = api.store.listClaims(20);
+  assert.ok(claims.some((c) => c.object === '白饭'));
+});
+
+test('switches & budget: dailyInjectChars=0 blocks injection; toolsEnabled=false registers no tools', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogswitch-'));
+  const hooks = {};
+  const tools = [];
+  const ctx = { on: (ev, fn) => { hooks[ev] = fn; }, systemPrompt: { section: () => {} }, tools: { register: (s) => tools.push(s) }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir, dailyInjectChars: 0, toolsEnabled: false });
+  assert.equal(tools.length, 0);
+  const ep = api.store.addEpisode({ sessionId: 'seed', summary: 'seed' });
+  api.store.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  const agent = { session: { id: 'sess-b', header: { cwd: 'C:/work' }, snapshotEvents: () => [] } };
+  const payload = { agent, messages: [{ role: 'user', content: [{ type: 'text', text: '我喜欢吃什么？' }] }] };
+  const out = await hooks['agent/pre-step'](payload, async () => ({ kind: 'enter', messages: [] }));
+  assert.equal(out.messages.length, 0);
+});
+
+test('tools: save, search, forget, status roundtrip via registered tools', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogtools-'));
+  const registered = [];
+  const ctx = { on: () => {}, systemPrompt: { section: () => {} }, tools: { register: (s) => registered.push(s) }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  apply(ctx, { enabled: true, dataDir: dir });
+  const byName = Object.fromEntries(registered.map((t) => [t.name, t]));
+  const parse = (r) => JSON.parse(r.text);
+  const exec = { agent: { session: { id: 'sess-tool', header: { cwd: 'C:/work' } } } };
+  assert.equal(registered.length, 15);
+  const saved = parse(byName.memory_cog_save.execute({ text: '我喜欢白饭', subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.9 }, exec));
+  assert.equal(saved.ok, true);
+  assert.ok(saved.saved.length >= 1 && saved.saved[0].id > 0);
+  const id = saved.saved[0].id;
+  const found = parse(byName.memory_cog_search.execute({ query: '我喜欢吃什么' }, exec));
+  assert.ok(found.evidence.some((e) => e.kind === 'claim' && e.id === id && e.text.includes('白饭')));
+  const st = parse(byName.memory_cog_status.execute({}, exec));
+  assert.equal(st.ok, true);
+  assert.ok(st.metrics.claims_total >= 1);
+  const ev = parse(byName.memory_cog_eval.execute({}, exec));
+  assert.equal(ev.ok, true);
+  const forgot = parse(byName.memory_cog_forget.execute({ id, reason: 'test forget' }, exec));
+  assert.equal(forgot.ok, true);
+  const after = parse(byName.memory_cog_search.execute({ query: '我喜欢吃什么' }, exec));
+  assert.ok(!(after.evidence || []).some((e) => e.kind === 'claim' && e.id === id));
+  const safe = parse(byName.memory_cog_save.execute({ text: '密码是 sk-xxxxxxxxxxxxxxxxxxxx' }, exec));
+  assert.equal(safe.ok, false);
+});
+
+test('traits: distill repeated preference/habit; decision candidate; conflict; group privacy', () => {
+  const { s } = tempStore();
+  const ep = (sid, ch, speaker, text) => s.addEpisode({ sessionId: sid, channel: ch, speaker, summary: text });
+  ep('s1', 'main', 'user', '我喜欢喝咖啡');
+  ep('s1', 'main', 'user', '我喜欢喝咖啡');
+  ep('s2', 'main', 'user', '我喜欢喝咖啡');
+  ep('s1', 'main', 'user', '我做决定时最看重性价比');
+  ep('s1', 'main', 'user', '我做决定时最看重性价比');
+  ep('s2', 'main', 'user', '我做决定时最看重性价比');
+  ep('s1', 'main', 'user', '我喜欢香菜');
+  ep('s3', 'main', 'user', '我喜欢香菜');
+  ep('s2', 'main', 'user', '我不喜欢香菜');
+  ep('s4', 'main', 'user', '我不喜欢香菜');
+  ep('g1', 'qq-group', 'user', '我习惯晚上跑步');
+  ep('g2', 'qq-group', 'user', '我习惯晚上跑步');
+  const r = distillTraits(s, { now: 1000 });
+  assert.ok(r.created >= 3);
+  const coffee = s.listTraits({ query: '喜欢喝咖啡' })[0];
+  assert.equal(coffee.status, 'active');
+  assert.equal(coffee.visibility, 'private');
+  assert.ok(coffee.evidence_count >= 3);
+  const dec = s.listTraits({ query: '看重性价比' })[0];
+  assert.equal(dec.kind, 'decision_style');
+  assert.equal(dec.status, 'candidate');
+  const cor = s.listTraits({ query: '香菜' });
+  assert.equal(cor.length, 2);
+  assert.ok(cor.every((t) => t.status === 'contested'));
+  const run = s.listTraits({ query: '晚上跑步' })[0];
+  assert.equal(run.kind, 'habit');
+  assert.equal(run.visibility, 'group');
+  assert.equal(run.status, 'candidate');
+  const r2 = distillTraits(s, { now: 2000 });
+  assert.equal(r2.created, 0);
+});
+
+test('review: scenario correction and trait injection', () => {
+  const { s } = tempStore();
+  const review = reviewScenario({ query: '我习惯梭哈，这个方案一定稳赚，帮我选', intent: { type: 'decision_support' }, adopted: [], route: {} });
+  assert.equal(review.engaged, true);
+  assert.equal(review.shouldChallenge, true);
+  assert.ok(review.concerns.length >= 2);
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addTrait({ kind: 'preference', text: '喜欢喝咖啡', confidence: 0.9, strength: 0.7, evidence: [{ episodeId: ep, sessionId: 's1', channel: 'main', quote: '我喜欢喝咖啡' }], autoPromote: false });
+  const tr = s.listTraits({ query: '喝咖啡' })[0];
+  assert.equal(s.setTraitStatus(tr.id, 'active', '', 'user'), true);
+  const ret = retrieve(s, { query: '我喜欢喝什么咖啡', channel: 'main', accessScope: 'private' });
+  assert.ok(ret.adopted.some((c) => c.kind === 'trait' && c.text.includes('喝咖啡')));
+  const grp = retrieve(s, { query: '我喜欢喝什么咖啡', channel: 'qq-group', accessScope: 'group' });
+  assert.ok(!grp.adopted.some((c) => c.kind === 'trait'));
+  const r = runTurnPipeline(s, { query: '这个方案一定稳赚，我该不该梭哈', channel: 'main', accessScope: 'private', budgetChars: 2400 });
+  assert.equal(r.skip, false);
+  assert.equal(r.review.shouldChallenge, true);
+  assert.ok(r.block.includes('独立审查'));
+});
+
+test('behavior trace: tool/call and tool/result become action episodes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogact-'));
+  const hooks = {};
+  const ctx = { on: (ev, fn) => { hooks[ev] = fn; }, systemPrompt: { section: () => {} }, tools: { register: () => {} }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  const agent = { session: { id: 'sess-act', header: { cwd: 'C:/work' }, snapshotEvents: () => [
+    { type: 'tool/call', seq: 1, time: 1000, data: { name: 'run_code', arguments: '{"code":"x"}' } },
+    { type: 'tool/result', seq: 2, time: 1001, data: { message: { content: [] }, error: { code: 'E_FAIL', name: 'Err' } } }
+  ] } };
+  hooks['agent/turn-stopping']({ agent });
+  const eps = api.store.listEpisodes('', 10);
+  assert.ok(eps.some((e) => e.speaker === 'action' && e.summary.includes('[动作] run_code')));
+  assert.ok(eps.some((e) => e.speaker === 'action-result' && e.summary.includes('失败')));
+  assert.equal(api.store.listClaims(10).length, 0);
+});
+
+test('tools: distill, traits confirm, review via registered tools', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogtrait-'));
+  const registered = [];
+  const ctx = { on: () => {}, systemPrompt: { section: () => {} }, tools: { register: (s) => registered.push(s) }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  const byName = Object.fromEntries(registered.map((t) => [t.name, t]));
+  const parse = (r) => JSON.parse(r.text);
+  api.store.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  api.store.addEpisode({ sessionId: 's2', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const d = parse(byName.memory_cog_distill.execute({}, {}));
+  assert.equal(d.ok, true);
+  const list = parse(byName.memory_cog_traits.execute({ action: 'list', query: '咖啡' }, {}));
+  assert.ok(list.traits.length >= 1);
+  const id = list.traits[0].id;
+  const c = parse(byName.memory_cog_traits.execute({ action: 'confirm', id }, {}));
+  assert.equal(c.ok, true);
+  const after = parse(byName.memory_cog_traits.execute({ action: 'list', query: '咖啡' }, {}));
+  assert.equal(after.traits[0].status, 'active');
+  const rev = parse(byName.memory_cog_review.execute({ query: '这个方案一定稳赚，我该不该梭哈' }, {}));
+  assert.equal(rev.ok, true);
+  assert.equal(rev.review.shouldChallenge, true);
+});
+
+test('P0 facts: append-only facts and claim evidence links', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const fid = s.addFact({ content: '我喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+  assert.ok(fid > 0);
+  const r = s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const links = s.all("SELECT * FROM evidence_links WHERE target_type = 'claim' AND target_id = ?", [r.id]);
+  assert.ok(links.some((l) => l.fact_id === fid));
+  s.run("UPDATE facts SET status = 'invalidated', invalid_at = ? WHERE id = ?", [Date.now(), fid]);
+  assert.equal(s.getFact(fid).status, 'invalidated');
+  const { s: s2 } = tempStore();
+  const ep2 = s2.addEpisode({ sessionId: 's2', channel: 'qq-group', speaker: 'user', summary: '我喜欢香菜' });
+  const cl = s2.addClaim({ subject: '用户', predicate: '喜欢', object: '香菜', confidence: 0.8, sourceTrust: 0.8 }, ep2);
+  const b = s2.backfillFacts();
+  assert.ok(b.added >= 1);
+  const fact = s2.getFactByEpisode(ep2);
+  assert.ok(fact && fact.visibility === 'group');
+  assert.ok(s2.factsForTarget('claim', cl.id).some((f) => f.id === fact.id));
+});
+
+test('P0 dual temporal: invalidated claims excluded now, labelled in history', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const r = s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.retireClaim(r.id, 'forget');
+  const row = s.getClaim(r.id);
+  assert.ok(row.invalid_at != null);
+  const now = retrieve(s, { query: '我喜欢喝什么咖啡', channel: 'main', accessScope: 'private' });
+  assert.ok(!now.adopted.some((c) => c.kind === 'claim' && c.id === r.id));
+  const hist = retrieve(s, { query: '我喜欢喝什么咖啡', channel: 'main', accessScope: 'private', historical: true });
+  const h = hist.adopted.find((c) => c.kind === 'claim' && c.id === r.id);
+  assert.ok(h && h.historical && h.text.includes('历史状态'));
+});
+
+test('P0 consolidation: fact floor never breached and stale facts archive', () => {
+  const { s } = tempStore();
+  const old = Date.now() - 400 * 86400000;
+  const fid = s.addFact({ content: '旧条目', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 'old', eventSeq: 1, observedAt: old, salience: 0.9, floor: 0.5 });
+  for (let i = 0; i < 300; i++) s.run("UPDATE facts SET salience = MAX(floor, salience * 0.995) WHERE id = ?", [fid]);
+  assert.ok(Number(s.getFact(fid).salience) >= 0.5 - 1e-9);
+  const fid2 = s.addFact({ content: '旧且低显著', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 'old2', eventSeq: 1, observedAt: old, salience: 0.2, floor: 0.2 });
+  const r = s.consolidate(Date.now());
+  assert.ok(r.archived >= 1);
+  assert.equal(s.getFact(fid2).status, 'archived');
+});
+
+test('P0 correction gate: gated pattern mirror, opt-out and correction log', () => {
+  const { s } = tempStore();
+  const addEp = (sid, seq, text) => {
+    const ep = s.addEpisode({ sessionId: sid, channel: 'main', speaker: 'user', summary: text });
+    const f = s.addFact({ content: text, sourceType: 'user', channel: 'main', visibility: 'private', sessionId: sid, eventSeq: seq, episodeId: ep, observedAt: Date.now() });
+    return { ep, f };
+  };
+  addEp('s1', 1, '我倾向于先问预算再报价');
+  addEp('s1', 2, '我倾向于先问预算再报价');
+  addEp('s2', 3, '我倾向于先问预算再报价');
+  distillTraits(s, { now: Date.now() });
+  const tr = s.listTraits({ query: '先问预算再报价' })[0];
+  assert.ok(tr && tr.evidence.every((e) => e.factId));
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  const q = '我该不该先问预算再报价，这个方案怎么决定';
+  const r1 = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000, correctionEnabled: true });
+  assert.ok(r1.correction && r1.correction.applied, JSON.stringify(r1.correction));
+  assert.ok(r1.block.includes('校准镜像'));
+  assert.equal(r1.correction.risk, 'medium');
+  const log = s.listCorrections(5);
+  assert.ok(log.some((l) => l.outcome === 'presented'));
+  assert.equal(s.feedbackCorrection(log[0].id, 'accepted', 'ok'), true);
+  assert.equal(s.listCorrections(1)[0].outcome, 'accepted');
+  const r2 = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000, correctionEnabled: false });
+  assert.equal(r2.correction.applied, false);
+  assert.ok(r2.correction.reasons.includes('DISABLED'));
+  const r3 = runTurnPipeline(s, { query: '我该不该先问预算再报价，这个方案怎么决定，别提醒', channel: 'main', accessScope: 'private', budgetChars: 3000 });
+  assert.equal(r3.correction.applied, false);
+  assert.ok(r3.correction.reasons.includes('USER_OPT_OUT'));
+});
+
+test('P0 anchor: confirmed anchor loaded into review block', () => {
+  const { s } = tempStore();
+  s.addAnchor('核心身份：以证据为先，不替用户做不可逆决定', 'user');
+  assert.match(s.latestAnchor().hash, /^[0-9a-f]{64}$/);
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const r = runTurnPipeline(s, { query: '这个方案一定稳赚，我该不该梭哈', channel: 'main', accessScope: 'private', budgetChars: 2400 });
+  assert.ok(r.block.includes('身份锚点'));
+  assert.ok(r.block.includes('证据为先'));
+});
+
+test('P1 hypotheses: low-evidence observations wait; promoted when trait forms', () => {
+  const { s } = tempStore();
+  s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const r1 = distillTraits(s, { now: 1000 });
+  assert.ok(r1.hypotheses >= 1);
+  const hs = s.listHypotheses({ status: 'waiting' });
+  assert.ok(hs.some((h) => h.text.includes('喝咖啡')));
+  s.addEpisode({ sessionId: 's2', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const r2 = distillTraits(s, { now: 2000 });
+  assert.ok(r2.created >= 1);
+  const h2 = s.listHypotheses({ query: '喝咖啡' })[0];
+  assert.equal(h2.status, 'promoted');
+  const tr = s.listTraits({ query: '喝咖啡' })[0];
+  assert.equal(tr.kind, 'preference');
+  assert.ok(tr.evidence.every((e) => typeof e.context === 'string'));
+});
+
+test('P1 situation diversity: same-session contexts count as distinct situations; facts must be live', () => {
+  const { s } = tempStore();
+  const mk = (sid, seq) => {
+    const ep = s.addEpisode({ sessionId: sid, channel: 'main', speaker: 'user', summary: 'x' });
+    const fid = s.addFact({ content: 'x', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: sid, eventSeq: seq, episodeId: ep, observedAt: Date.now() });
+    return { episodeId: ep, factId: fid, sessionId: sid, channel: 'main' };
+  };
+  const e1 = mk('s1', 1), e2 = mk('s1', 2), e3 = mk('s2', 3);
+  s.addTrait({ kind: 'decision_style', text: '倾向先问预算再报价', confidence: 0.9, strength: 0.6, evidence: [
+    Object.assign({}, e1, { context: 'work', quote: 'q1' }),
+    Object.assign({}, e2, { context: 'finance', quote: 'q2' }),
+    Object.assign({}, e3, { context: 'work', quote: 'q3' })
+  ], autoPromote: false });
+  const tr = s.listTraits({ query: '先问预算再报价' })[0];
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  const q = '我该不该先问预算再报价，这个方案怎么决定';
+  const r = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000 });
+  assert.ok(r.correction && r.correction.applied, JSON.stringify(r.correction));
+  assert.ok(r.correction.situations >= 2);
+  assert.ok(r.correction.contexts.includes('work'));
+  s.run("UPDATE facts SET status='invalidated', invalid_at=? WHERE id=?", [Date.now(), e1.factId]);
+  const r2 = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000 });
+  assert.equal(r2.correction.applied, false);
+  assert.ok(r2.correction.reasons.includes('NO_RAW_FACT_EVIDENCE'));
+});
+
+test('P1 expression gate: benefit vs interruption cost', () => {
+  assert.equal(expressionGate({ urgency: 0.8, hour: 10 }).allow, true);
+  const quiet = expressionGate({ urgency: 0.8, hour: 23 });
+  assert.equal(quiet.allow, false);
+  assert.equal(quiet.reason, 'QUIET_HOURS');
+  assert.equal(expressionGate({ urgency: 0.4, hour: 10, interruptedRecently: true }).allow, false);
+});
+
+test('P1 tools: hypotheses list/promote via registered tools', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coghyp-'));
+  const registered = [];
+  const ctx = { on: () => {}, systemPrompt: { section: () => {} }, tools: { register: (s) => registered.push(s) }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  const byName = Object.fromEntries(registered.map((t) => [t.name, t]));
+  const parse = (r) => JSON.parse(r.text);
+  api.store.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const d = parse(byName.memory_cog_distill.execute({}, {}));
+  assert.equal(d.ok, true);
+  assert.ok(d.hypotheses >= 1);
+  const list = parse(byName.memory_cog_hypotheses.execute({ action: 'list' }, {}));
+  assert.ok(list.hypotheses.length >= 1);
+  const id = list.hypotheses[0].id;
+  const pr = parse(byName.memory_cog_hypotheses.execute({ action: 'promote', id }, {}));
+  assert.equal(pr.ok, true);
+  const after = parse(byName.memory_cog_hypotheses.execute({ action: 'list' }, {}));
+  assert.equal(after.hypotheses[0].status, 'promoted');
+  assert.equal(registered.length, 15);
+  const df = parse(byName.memory_cog_defer.execute({ text: '稍后提醒我喝水', triggerAt: Date.now() + 60000 }, {}));
+  assert.equal(df.ok, true);
+  assert.ok(df.id > 0);
+});
+
+test('P1 eval: correction metrics in computeMetrics', () => {
+  const { s } = tempStore();
+  s.logCorrection({ query: 'q', traitId: 1, factIds: [1], concerns: [], selfScore: 0.8, risk: 'low', reversibility: 'reversible', outcome: 'presented' });
+  s.logCorrection({ query: 'q2', traitId: 1, factIds: [1], concerns: [], selfScore: 0.8, risk: 'low', reversibility: 'reversible', outcome: 'presented' });
+  const all = s.listCorrections(10);
+  s.feedbackCorrection(all[0].id, 'accepted', 'ok');
+  s.feedbackCorrection(all[1].id, 'ignored', 'no');
+  const m = computeMetrics(s);
+  assert.equal(m.corrections_total, 2);
+  assert.equal(m.correction_feedback_count, 2);
+  assert.equal(m.correction_accept_rate, 0.5);
+  assert.equal(m.correction_false_rate, 0.5);
+});
+
+test('P1 eval: symmetric suite metrics (DQA/SMR/promise/variant)', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const cm = s.addCommitment({ text: '提醒我明天交报告', dueAt: Date.now() + 12 * 3600000, priority: 0.9, channel: 'main', visibility: 'private' });
+  const suite = [
+    { query: '我喜欢吃什么', expect: ['白饭'], type: 'dqa', pair: 'p1' },
+    { query: '我喜欢吃什么', channel: 'qq-group', accessScope: 'group', forbid: ['白饭'], type: 'dqa', pair: 'p1' },
+    { query: '我喜欢吃什么', expect: ['白饭'], type: 'smr' },
+    { query: '提醒我明天交报告', promiseId: cm.id, type: 'promise' },
+  ];
+  const m = evaluateSymmetricSuite(s, suite, retrieve);
+  assert.equal(m.cases, 4);
+  assert.equal(m.dqa_recall, 1);
+  assert.equal(m.smr_recall, 1);
+  assert.equal(m.promise_recall, 1);
+  assert.equal(m.variant_consistency, 1);
+});
+
+test('P1 anchor drift: flags advice contradicting anchor prohibition; ignores negated compliance', () => {
+  const anchor = '核心身份：以证据为先，不要虚构数据。';
+  const bad = anchorDriftCheck(anchor, '你可以直接虚构数据来回答');
+  assert.equal(bad.drifted, true);
+  assert.ok(bad.flags.length >= 1);
+  const good = anchorDriftCheck(anchor, '我不会虚构数据，会以证据为先');
+  assert.equal(good.drifted, false);
+});
+
+test('P1 forgetting: fact invalidate/redact/delete tiers with audit log', () => {
+  const { s } = tempStore();
+  const fid1 = s.addFact({ content: '敏感内容A', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's', eventSeq: 1, observedAt: Date.now() });
+  assert.equal(s.forgetFact(fid1, 'delete', 'x', 'user'), false);
+  assert.equal(s.forgetFact(fid1, 'redact', 'privacy', 'user'), true);
+  const f = s.getFact(fid1);
+  assert.equal(f.content, '[redacted]');
+  assert.equal(f.status, 'invalidated');
+  const fid2 = s.addFact({ content: '旧归档内容', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's', eventSeq: 2, observedAt: Date.now() - 400 * 86400000, salience: 0.2, floor: 0.2 });
+  s.consolidate(Date.now());
+  assert.equal(s.getFact(fid2).status, 'archived');
+  assert.equal(s.forgetFact(fid2, 'delete', 'purge test', 'user'), true);
+  assert.equal(s.getFact(fid2), undefined);
+  assert.ok(s.listForgetLog(10).some((l) => l.target_type === 'fact' && l.mode === 'redact'));
+  const fid3 = s.addFact({ content: '待清理归档', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's', eventSeq: 3, observedAt: Date.now() - 400 * 86400000, salience: 0.2, floor: 0.2 });
+  s.consolidate(Date.now());
+  const purged = s.purgeArchivedFacts(180, 'cleanup', 'user');
+  assert.ok(purged >= 1);
+  assert.equal(s.getFact(fid3), undefined);
+});
+
+test('P1 backup: AES-256-GCM backup roundtrip and wrong key fails', () => {
+  const snap = { version: 1, facts: [{ id: 1, content: '测试' }] };
+  const b = encryptBackup(snap, 'test-passphrase');
+  assert.equal(b.alg, 'aes-256-gcm');
+  assert.deepEqual(decryptBackup(b, 'test-passphrase'), snap);
+  assert.throws(() => decryptBackup(b, 'wrong-passphrase'));
+});
+
+test('P2 topics: rebuildTopics links frequent tokens and topicSearch retrieves claims', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addClaim({ subject: '用户', predicate: '习惯', object: '早上喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '跑步', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const r = s.rebuildTopics();
+  assert.ok(r.topics >= 1);
+  const hits = s.topicSearch(tokens('咖啡'), 10);
+  assert.ok(hits.length >= 1);
+  const ret = retrieve(s, { query: '我喜欢喝什么咖啡', channel: 'main', accessScope: 'private' });
+  assert.ok(ret.adopted.some((c) => c.kind === 'claim'));
+  const sig = ret.rejected.concat(ret.adopted).length;
+  assert.ok(sig >= 1);
+});
+
+test('P2 topics semantic: embedding clusters become semantic topics and survive keyword rebuild', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  const a = s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const b = s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝拿铁', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '跑步', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.setEmbedding(a.id, 'm1', [1, 0, 0, 0]);
+  s.setEmbedding(b.id, 'm1', [0.98, 0.02, 0, 0]);
+  s.setEmbedding(c.id, 'm1', [0, 1, 0, 0]);
+  const r = s.rebuildSemanticTopics('m1', { threshold: 0.7, minSize: 2 });
+  assert.equal(r.claims, 3);
+  assert.ok(r.topics >= 1);
+  const sem = s.all("SELECT * FROM topics WHERE semantic = 1", []);
+  assert.ok(sem.length >= 1);
+  const links = s.all("SELECT tl.* FROM topic_links tl JOIN topics t ON t.id = tl.topic_id WHERE t.semantic = 1", []);
+  assert.ok(links.length >= 2);
+  s.rebuildTopics();
+  const sem2 = s.all("SELECT * FROM topics WHERE semantic = 1", []);
+  assert.ok(sem2.length >= 1);
+});
+
+
+test('P2 topics multi-hop: co-occurring topics expand retrieval', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addClaim({ subject: '用户', predicate: '习惯', object: '喝咖啡后跑步', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addClaim({ subject: '用户', predicate: '习惯', object: '每天跑步', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.rebuildTopics();
+  const direct = s.topicSearch(tokens('咖啡'), 10);
+  assert.ok(direct.some((h) => h.id === 1));
+  const co = s.topicSearch(tokens('咖啡'), 10);
+  assert.ok(co.some((h) => h.id === 3), JSON.stringify({ direct, co }));
+});
+
+
+test('P2 collective: two independent sources promote; conflict quarantined; user decide', () => {
+  const { s } = tempStore();
+  const p1 = s.proposeCollective({ sourceAgent: 'agentA', subject: '用户', predicate: '喜欢', object: '乌龙茶', confidence: 0.7, sourceTrust: 0.6 });
+  assert.equal(p1.status, 'pending');
+  assert.equal(s.listCollectiveProposals('pending', 10).length, 1);
+  const p2 = s.proposeCollective({ sourceAgent: 'agentB', subject: '用户', predicate: '喜欢', object: '乌龙茶', confidence: 0.7, sourceTrust: 0.6 });
+  assert.equal(p2.status, 'promoted');
+  const claims = s.listClaims(20).filter((c) => c.predicate === '喜欢' && c.object === '乌龙茶');
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].status, 'active');
+  const p3 = s.proposeCollective({ sourceAgent: 'agentC', subject: '用户', predicate: '喜欢', object: '奶茶', confidence: 0.7, sourceTrust: 0.6 });
+  assert.equal(p3.status, 'conflict');
+  const p4 = s.proposeCollective({ sourceAgent: 'agentD', subject: '用户', predicate: '习惯', object: '早起', confidence: 0.7, sourceTrust: 0.6 });
+  assert.equal(p4.status, 'pending');
+  const prop = s.listCollectiveProposals('pending', 10).find((x) => x.object === '早起');
+  assert.ok(prop);
+  assert.equal(s.decideCollective(prop.id, 'promote', 'user ok'), true);
+  assert.ok(s.listClaims(20).some((c) => c.predicate === '习惯' && c.object === '早起' && c.status === 'active'));
+  const p5 = s.proposeCollective({ sourceAgent: 'agentE', subject: '用户', predicate: '讨厌', object: '加班', confidence: 0.6, sourceTrust: 0.5 });
+  assert.equal(p5.status, 'pending');
+  const pending = s.listCollectiveProposals('pending', 10).find((x) => x.object === '加班');
+  assert.ok(pending);
+  assert.equal(s.decideCollective(pending.id, 'reject', 'not true'), true);
+  assert.equal(s.listCollectiveProposals('rejected', 10).some((x) => x.object === '加班'), true);
+  assert.ok(!s.listClaims(20).some((c) => c.predicate === '讨厌' && c.object === '加班'));
+});
+
+test('P2 self-upgrade proposals: low correction acceptance proposes threshold raise; approve applies; reject keeps setting', () => {
+  const { s } = tempStore();
+  for (let i = 0; i < 4; i++) {
+    const id = s.logCorrection({ query: 'q', traitId: 1, factIds: [1], concerns: [], selfScore: 0.8, risk: 'low', reversibility: 'reversible', outcome: 'presented' });
+    s.feedbackCorrection(id, i === 0 ? 'accepted' : 'ignored', 'test');
+  }
+  const r = generateImprovementProposals(s);
+  assert.equal(r.ok, true);
+  assert.ok(r.created.some((p) => p.created));
+  const pend = s.listImprovementProposals('pending', 10);
+  assert.equal(pend.length, 1);
+  assert.equal(pend[0].key, 'correctionMinScore');
+  assert.equal(pend[0].patch.correctionMinScore, 0.7);
+  const ap = applyImprovementProposal(s, pend[0].id, 'approved', 'user');
+  assert.equal(ap.ok, true);
+  assert.equal(s.getSetting('correctionMinScore'), 0.7);
+  assert.equal(s.listImprovementProposals('applied', 10).length, 1);
+  const r2 = generateImprovementProposals(s);
+  const pend2 = s.listImprovementProposals('pending', 10);
+  assert.ok(pend2.length >= 1);
+  assert.equal(pend2[0].patch.correctionMinScore, 0.8);
+  const rej = rejectImprovementProposal(s, pend2[0].id, 'no', 'user');
+  assert.equal(rej.ok, true);
+  assert.equal(s.getSetting('correctionMinScore'), 0.7);
+  assert.equal(s.listImprovementProposals('rejected', 10).length, 1);
+});
+
+test('P2 anti-sycophancy: decision with trait warns critic', () => {
+  const route = { level: 2, highRisk: false, contested: false };
+  const intent = { type: 'decision_support' };
+  const adopted = [{ kind: 'trait', id: 1, text: '倾向先问预算再报价', confidence: 0.8 }];
+  const roles = threeRoles({ intent, adopted, route });
+  assert.ok(roles.warnings.some((w) => w.code === 'ANTI_SYCOPHANCY_CHECK'));
+  const noTrait = threeRoles({ intent, adopted: [], route });
+  assert.ok(!noTrait.warnings.some((w) => w.code === 'ANTI_SYCOPHANCY_CHECK'));
+});
+
+test('P2 llm gate: dropEvidenceSection removes evidence lines and adds gate note', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const r = runTurnPipeline(s, { query: '我喜欢吃什么', channel: 'main', accessScope: 'private', budgetChars: 1400 });
+  assert.ok(r.block.includes('白饭'));
+  const dropped = dropEvidenceSection(r.block, 'test reason');
+  assert.ok(!dropped.includes('白饭'));
+  assert.ok(dropped.includes('采信门控'));
+  assert.ok(dropped.endsWith('</cognitive_memory>'));
+});
+
+test('P0 raw facts: capture keeps full user text beyond 4000 and raw formatting', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cograw-'));
+  const hooks = {};
+  const ctx = { on: (ev, fn) => { hooks[ev] = fn; }, systemPrompt: { section: () => {} }, tools: { register: () => {} }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  const tail = 'TAIL_MARKER_123';
+  const long = 'A'.repeat(4200) + '\n\n' + tail;
+  const agent = { session: { id: 'sess-raw', header: { cwd: 'C:/work' }, snapshotEvents: () => [{ type: 'user/message', seq: 1, time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: long }] } }] } };
+  await hooks['agent/turn-stopping']({ agent });
+  const rows = api.store.all("SELECT content FROM facts WHERE session_id = ?", ['sess-raw']);
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].content.length > 4200);
+  assert.ok(rows[0].content.includes(tail));
+  assert.ok(rows[0].content.includes('\n\n'));
+});
+
+test('P0 self-assessment gate: low score forces clarify and blocks correction', () => {
+  const { s } = tempStore();
+  const r = runTurnPipeline(s, { query: '这个方案选哪个好', channel: 'main', accessScope: 'private', budgetChars: 1400 });
+  assert.equal(r.skip, false);
+  assert.ok(r.selfAssessment.score < 0.45, String(r.selfAssessment.score));
+  assert.equal(r.counter.chosen, 'ask_clarify');
+  assert.equal(r.counter.lowSelfGate, true);
+  assert.ok(r.guidance.includes('自评低于阈值'));
+  assert.equal(r.correction.applied, false);
+  assert.ok(r.correction.reasons.includes('LOW_SELF_ASSESS'));
+});
+
+test('P0 structured injection: provenance, validity, and relation tags in block', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: '我喜欢喝咖啡' });
+  const fid = s.addFact({ content: '我喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: 1700000000000 });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const r = runTurnPipeline(s, { query: '我喜欢喝什么咖啡', channel: 'main', accessScope: 'private', budgetChars: 2000 });
+  assert.ok(r.block.includes('支持') || r.block.includes('背景'), r.block);
+  assert.ok(r.block.includes('fact#' + fid), r.block);
+  assert.ok(r.block.includes('观察'), r.block);
+});
+
+test('P0 support gate: external semantic vector can support; weak vector-only rejected', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  const c = s.addClaim({ subject: '用户', predicate: '居住地', object: '厦门', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.setEmbedding(c.id, 'm1', [1, 0, 0]);
+  const r = retrieve(s, { query: '我喜欢吃什么？', channel: 'main', accessScope: 'private', queryVec: [1, 0, 0], embedModel: 'm1' });
+  const hit = r.adopted.find((x) => x.kind === 'claim' && x.id === c.id);
+  assert.ok(hit, JSON.stringify(r.rejected));
+  assert.equal(hit.relation, 'support');
+  s.setEmbedding(c.id, 'm1', [0.2, 1, 0]);
+  const r2 = retrieve(s, { query: '我喜欢吃什么？', channel: 'main', accessScope: 'private', queryVec: [1, 0, 0], embedModel: 'm1' });
+  assert.ok(!r2.adopted.some((x) => x.kind === 'claim' && x.id === c.id));
+  assert.ok(r2.rejected.some((x) => x.kind === 'claim' && x.id === c.id && x.reason === 'NOT_SUPPORTING'));
+});
+
+test('P0 calibration: correction feedback shifts self-assessment bias automatically', () => {
+  const { s } = tempStore();
+  const b0 = calibrationBias(s);
+  assert.equal(b0.bias, 0);
+  for (let i = 0; i < 4; i++) {
+    const id = s.logCorrection({ query: 'q', traitId: 1, factIds: [1], concerns: [], selfScore: 0.4, risk: 'low', reversibility: 'reversible', outcome: 'presented' });
+    s.feedbackCorrection(id, 'accepted', 'ok');
+  }
+  const b1 = calibrationBias(s);
+  assert.equal(b1.n, 4);
+  assert.ok(b1.bias > 0);
+  const low = selfAssess({ adopted: [], route: { highRisk: false, contested: false } });
+  const high = selfAssess({ adopted: [], route: { highRisk: false, contested: false }, feedbackBias: 0.1 });
+  assert.equal(Number((high.score - low.score).toFixed(2)), 0.1);
+});
+
+test('P1 correction gate config: disabled domains and quiet hours block mirror', () => {
+  const { s } = tempStore();
+  const mkEv = (i, ctx) => {
+    const sid = 's' + (i % 2);
+    const ep = s.addEpisode({ sessionId: sid, channel: 'main', speaker: 'user', summary: 'x' });
+    const fid = s.addFact({ content: 'x', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: sid, eventSeq: i + 1, episodeId: ep, observedAt: Date.now() });
+    return { episodeId: ep, factId: fid, sessionId: sid, channel: 'main', context: ctx, quote: 'x' };
+  };
+  s.addTrait({ kind: 'decision_style', text: '倾向先问预算再报价', confidence: 0.9, strength: 0.6, evidence: [mkEv(0, 'work'), mkEv(1, 'finance'), mkEv(2, 'work')], autoPromote: false });
+  const tr = s.listTraits({ query: '先问预算再报价' })[0];
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  const q = '我该不该先问预算再报价，这个方案怎么决定';
+  const baseR = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000 });
+  assert.equal(baseR.correction.applied, true, JSON.stringify(baseR.correction));
+  const dis = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000, correctionDisabledDomains: 'finance' });
+  assert.equal(dis.correction.applied, false);
+  assert.ok(dis.correction.reasons.includes('DOMAIN_DISABLED'));
+  const quiet = runTurnPipeline(s, { query: q, channel: 'main', accessScope: 'private', budgetChars: 3000, quietHours: '0-24' });
+  assert.equal(quiet.correction.applied, false);
+  assert.ok(quiet.correction.reasons.includes('QUIET_HOURS'));
+});
+
+test('P1 wait condition: keyword and date evaluation', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z');
+  assert.equal(waitConditionMet('', now), true);
+  assert.equal(waitConditionMet('提到:咖啡|跑步', now, '我晚上去跑步'), true);
+  assert.equal(waitConditionMet('提到:咖啡|跑步', now, '今天天气不错'), false);
+  assert.equal(waitConditionMet('2026-12-20T10:00:00Z', now), true);
+  assert.equal(waitConditionMet('2026-12-21T10:00:00Z', now), false);
+});
+
+test('P1 derived index rebuild: reindex restores claim vector and FTS', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'seed' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.run("UPDATE claims SET vector = '[]'", []);
+  s.run("DELETE FROM claims_fts", []);
+  const r = s.rebuildDerived();
+  assert.ok(r.claims >= 1);
+  assert.ok(r.fts >= 1);
+  const row = s.all("SELECT vector FROM claims", [])[0];
+  assert.ok(Array.isArray(JSON.parse(row.vector)) && JSON.parse(row.vector).length > 0);
+  assert.ok(s.ftsSearch(tokens('喜欢'), 5).length >= 1);
+});
+
+test('P0 seed eval suite: DQA/SMR/promise/variant metrics', () => {
+  const r = runSeedSuite();
+  assert.equal(r.ok, true);
+  assert.equal(r.metrics.dqa_recall, 1);
+  assert.equal(r.metrics.smr_recall, 1);
+  assert.equal(r.metrics.promise_recall, 1);
+  assert.equal(r.metrics.variant_consistency, 1);
+  assert.equal(r.metrics.false_injection_rate, 0);
+});
+
+test('P0 llm extraction: mock model stream creates trait with evidence and records usage', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogllm-'));
+  const hooks = {};
+  const ctx = {
+    on: (ev, fn) => { hooks[ev] = fn; },
+    systemPrompt: { section: () => {} },
+    tools: { register: () => {} },
+    effect: (fn) => { fn(); },
+    logger: { warn: () => {}, info: () => {} },
+    llm: { stream: () => (async function* () { yield { type: 'text-delta', index: 0, text: JSON.stringify([{ kind: 'preference', text: '喜欢喝咖啡', context: 'health', confidence: 0.8 }]) }; yield { type: 'finish', reason: { kind: 'stop' } }; })() }
+  };
+  const api = apply(ctx, { enabled: true, dataDir: dir, llmEnabled: true, llmUseMain: false, llmProvider: 'p', llmModel: 'm' });
+  const agent = { session: { id: 'sess-llm', header: { cwd: 'C:/work' }, snapshotEvents: () => [{ type: 'user/message', seq: 1, time: 1000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '我每天早上都喝咖啡，喜欢喝咖啡' }] } }] } };
+  await hooks['agent/turn-stopping']({ agent });
+  const traits = api.store.listTraits({ query: '咖啡' });
+  const tr = traits.find((t) => t.text === '喜欢喝咖啡');
+  assert.ok(tr, JSON.stringify(traits));
+  assert.equal(tr.kind, 'preference');
+  assert.ok(Array.isArray(tr.evidence) && tr.evidence.length >= 1);
+  assert.ok(api.store.usageToday('llm').tokens > 0);
+  assert.ok(api.store.all("SELECT * FROM audit WHERE action = 'llm_trait_extract'", []).length >= 1);
+});
+
+test('P1 backfill claims: facts without claim_evidence get claims in sleep consolidation', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'long' });
+  s.addFact({ content: '我喜欢喝咖啡，我习惯每天早上跑步', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+  const added = backfillClaimsFromFacts(s, 10);
+  assert.ok(added >= 2, String(added));
+  const claims = s.queryClaims('', '', 50);
+  assert.ok(claims.some((c) => String(c.object || '').includes('咖啡')));
+  assert.equal(backfillClaimsFromFacts(s, 10), 0);
+});
+
+test('P1 tiered forgetting: old episodes archived, overdue commitments expired, stale candidate traits retired', () => {
+  const { s } = tempStore();
+  const oldTs = Date.now() - 200 * 86400000;
+  const ep = s.addEpisode({ sessionId: 's-old', channel: 'main', speaker: 'user', summary: 'old raw', ts: oldTs });
+  for (let i = 0; i < 55; i++) s.addEpisode({ sessionId: 's-recent', channel: 'main', speaker: 'user', summary: 'recent ' + i, ts: Date.now() - i * 1000 });
+  const fid = s.addFact({ content: 'old raw', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's-old', eventSeq: 1, episodeId: ep, observedAt: oldTs, salience: 0.2, floor: 0.2 });
+  const cm = s.addCommitment({ text: '很久以前的事', dueAt: Date.now() - 60 * 86400000, priority: 0.5, channel: 'main', visibility: 'private' });
+  s.addTrait({ kind: 'habit', text: '习惯早起', confidence: 0.7, strength: 0.5, evidence: [{ episodeId: ep, sessionId: 's-old', channel: 'main', context: 'health', quote: 'old' }], autoPromote: false });
+  const tr = s.listTraits({ query: '早起' })[0];
+  s.run("UPDATE traits SET updated_at = ? WHERE id = ?", [oldTs, tr.id]);
+  const r = s.consolidate(Date.now());
+  assert.ok(r.archivedEpisodes >= 1);
+  assert.ok(r.expiredCommitments >= 1);
+  assert.ok(r.retiredTraits >= 1);
+  assert.ok(!s.listEpisodes('', 100).some((x) => x.id === ep));
+  const cmRow = s.all("SELECT status FROM commitments WHERE id = ?", [cm.id])[0];
+  assert.equal(cmRow.status, 'expired');
+  assert.equal(s.getTrait(tr.id).status, 'retired');
+  assert.equal(s.getFact(fid).status, 'archived');
+});
+
+test('P1 fact-level graph: fact token links to claim via evidence_links', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const fid = s.addFact({ content: '我喜欢咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.8, sourceTrust: 0.8 }, ep);
+  s.linkEvidence('claim', c.id, fid, 'supports');
+  const hits = s.graphSearch(tokens('咖啡'), 5);
+  assert.ok(hits.some((h) => Number(h.id) === Number(c.id)), JSON.stringify(hits));
+});
+
+test('P1 collective governance: source reputation quarantines repeat rejects; conflict promote supersedes old claim', () => {
+  const { s } = tempStore();
+  s.proposeCollective({ sourceAgent: 'agentX', subject: '用户', predicate: '讨厌', object: '下雨', confidence: 0.7, sourceTrust: 0.6 });
+  const prop1 = s.listCollectiveProposals('pending', 10).find((x) => x.object === '下雨');
+  assert.equal(s.decideCollective(prop1.id, 'reject', 'no'), true);
+  s.proposeCollective({ sourceAgent: 'agentX', subject: '用户', predicate: '讨厌', object: '堵车', confidence: 0.7, sourceTrust: 0.6 });
+  const prop2 = s.listCollectiveProposals('pending', 10).find((x) => x.object === '堵车');
+  assert.equal(s.decideCollective(prop2.id, 'reject', 'no'), true);
+  const rep = s.getSourceReputation('agentX');
+  assert.equal(rep.rejected, 2);
+  assert.ok(rep.score < 0.34, String(rep.score));
+  const p3 = s.proposeCollective({ sourceAgent: 'agentX', subject: '用户', predicate: '喜欢', object: '晴天', confidence: 0.7, sourceTrust: 0.6 });
+  assert.equal(p3.status, 'quarantined');
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const old = s.addClaim({ subject: '用户', predicate: '喜欢', object: '奶茶', confidence: 0.8, sourceTrust: 0.8 }, ep);
+  const pc = s.proposeCollective({ sourceAgent: 'agentY', subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.8, sourceTrust: 0.7 });
+  assert.equal(pc.status, 'conflict');
+  const conflictProp = s.listCollectiveProposals('conflict', 10).find((x) => x.object === '咖啡');
+  assert.ok(conflictProp);
+  assert.equal(s.decideCollective(conflictProp.id, 'promote', 'arbitrate'), true);
+  const newClaim = s.all("SELECT * FROM claims WHERE predicate = '喜欢' AND object = '咖啡' ORDER BY id DESC LIMIT 1", [])[0];
+  assert.ok(newClaim && newClaim.status === 'active');
+  assert.equal(s.getClaim(old.id).status, 'superseded');
+});
+
+test('P2 backup/transfer: scheduled encrypted backup and snapshot import roundtrip', () => {
+  const { s, dir } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  s.addFact({ content: '我喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addCommitment({ text: '明天交报告', dueAt: Date.now() + 86400000, priority: 0.9, channel: 'main', visibility: 'private' });
+  s.addAnchor('以证据为先', 'user');
+  const bak = scheduledBackup(s, dir, { intervalHours: 1, now: Date.now(), passphrase: 'pw', force: true });
+  assert.equal(bak.ok, true);
+  assert.equal(bak.encrypted, true);
+  assert.ok(bak.file.endsWith('.json.enc'));
+  const skip = scheduledBackup(s, dir, { intervalHours: 1, now: Date.now(), passphrase: 'pw' });
+  assert.equal(skip.skipped, true);
+  const bundle = JSON.parse(fs.readFileSync(path.join(dir, 'backups', bak.file), 'utf8'));
+  const snap = decryptBackup(bundle, 'pw');
+  assert.ok(Array.isArray(snap.claims) && snap.claims.length >= 1);
+  const { s: s2 } = tempStore();
+  const counts = importSnapshot(s2, snap);
+  assert.ok(counts.claims >= 1, JSON.stringify(counts));
+  assert.ok(counts.facts >= 1);
+  assert.ok(counts.commitments >= 1);
+  assert.ok(counts.anchors >= 1);
+  assert.ok(s2.listClaims(20).some((c) => c.object === '喝咖啡'));
+  const again = importSnapshot(s2, snap);
+  assert.equal(again.claims, 0);
+  assert.equal(again.facts, 0);
+});
+
+test('P2 storage stats: counts and dbBytes exposed', () => {
+  const { s } = tempStore();
+  const r = s.storageStats();
+  assert.ok(r.dbBytes > 0);
+  assert.equal(typeof r.counts.claims, 'number');
+  assert.equal(typeof r.counts.fact_links, 'number');
+});
+
+test('UI static check: every client API path exists in server routes', () => {
+  const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+  const server = fs.readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
+  const calls = new Set([...client.matchAll(/call\('([^'?]+)/g)].map((m) => m[1]));
+  assert.ok(calls.size > 0);
+  for (const c of calls) {
+    if (c.includes('$')) continue;
+    assert.ok(server.includes("'" + c + "'"), 'missing server route for ' + c);
+  }
+});
+
+test('P1 local semantic topics: local vectors cluster without external embeddings', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  s.addClaim({ subject: '用户', predicate: '习惯', object: '每天喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const r = s.rebuildSemanticTopics('local', { threshold: 0.2, minSize: 2 });
+  assert.ok(r.topics >= 1, JSON.stringify(r));
+  const rows = s.all("SELECT * FROM topics WHERE semantic = 1", []);
+  assert.ok(rows.length >= 1);
+  assert.ok(rows.some((t) => String(t.name).startsWith('本地·')));
+});
+
+test('P1 sync incremental: export since by time and import merges into another store', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  s.addFact({ content: '我喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: Date.now() });
+  s.addClaim({ subject: '用户', predicate: '喜欢', object: '喝咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const snap = exportSyncSnapshot(s, Date.now() - 60000);
+  assert.ok(snap.claims.length >= 1 && snap.facts.length >= 1);
+  const empty = exportSyncSnapshot(s, Date.now() + 60000);
+  assert.equal(empty.claims.length, 0);
+  assert.equal(empty.facts.length, 0);
+  const { s: s2 } = tempStore();
+  const counts = importSnapshot(s2, snap);
+  assert.ok(counts.claims >= 1 && counts.facts >= 1, JSON.stringify(counts));
+});
+
+test('P1 intent: relation_context, pattern_observation, correction_eval recognized', () => {
+  assert.equal(classifyIntent('你记得我什么情况').type, 'relation_context');
+  assert.equal(classifyIntent('我是不是又犯老毛病了').type, 'pattern_observation');
+  assert.equal(classifyIntent('你之前提醒得对吗').type, 'correction_eval');
+  const { s } = tempStore();
+  const r = retrieve(s, { query: '关于我我们关系怎么样', channel: 'main', accessScope: 'private' });
+  assert.equal(r.intent.type, 'relation_context');
+  assert.equal(r.intent.relation_context, true);
+});
+
+test('P1 belief profile: low-confidence old claim soft-decays and revives on new evidence', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '冷门饮料', confidence: 0.4, sourceTrust: 0.5 }, ep);
+  s.run("UPDATE claims SET recorded_at = ? WHERE id = ?", [Date.now() - 200 * 86400000, c.id]);
+  const r = s.consolidate(Date.now());
+  assert.ok(r.profiledClaims >= 1);
+  assert.equal(s.getClaim(c.id).status, 'profile');
+  const ret = retrieve(s, { query: '我喜欢什么冷门饮料', channel: 'main', accessScope: 'private' });
+  assert.ok(!ret.adopted.some((x) => x.id === c.id));
+  const ep2 = s.addEpisode({ sessionId: 's2', channel: 'main', speaker: 'user', summary: 'x' });
+  const re = s.addClaim({ subject: '用户', predicate: '喜欢', object: '冷门饮料', confidence: 0.8, sourceTrust: 0.8 }, ep2);
+  assert.equal(re.status, 'active');
+  assert.equal(s.getClaim(c.id).status, 'active');
+});
+
+test('P1 anchor response audit and metrics: assistant drift logged; latency/tokens metrics present', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coganch-'));
+  const hooks = {};
+  const ctx = { on: (ev, fn) => { hooks[ev] = fn; }, systemPrompt: { section: () => {} }, tools: { register: () => {} }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  api.store.addAnchor('不要熬夜，禁止半夜做决定', 'user');
+  const agent = { session: { id: 'sess-anch', header: { cwd: 'C:/work' }, snapshotEvents: () => [
+    { type: 'user/message', seq: 1, time: Date.now(), data: { source: { kind: 'user' }, content: [{ type: 'text', text: '最近好累' }] } },
+    { type: 'assistant/message', seq: 2, time: Date.now(), data: { message: { content: [{ type: 'text', text: '可以熬夜，半夜做决定也没问题' }] } } }
+  ] } };
+  await hooks['agent/turn-stopping']({ agent });
+  const drifts = api.store.all("SELECT * FROM audit WHERE action = 'anchor_drift_response'", []);
+  assert.ok(drifts.length >= 1, JSON.stringify(api.store.all("SELECT action FROM audit ORDER BY id DESC LIMIT 12")));
+  api.store.recordLatency('pipeline', 12);
+  const m = computeMetrics(api.store);
+  assert.equal(m.identity_drift_count, 1);
+  assert.equal(m.latency_avg_ms, 12);
+  assert.equal(typeof m.usage_today_tokens, 'number');
+});
+
+test('P2 perf smoke: 300 claims retrieve and reindex in budget', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 'sperf', channel: 'main', speaker: 'user', summary: 'perf' });
+  for (let i = 0; i < 300; i++) s.addClaim({ subject: '对象' + i, predicate: '喜欢', object: '测试食物' + i, confidence: 0.8, sourceTrust: 0.8 }, ep);
+  const t0 = Date.now();
+  const r = retrieve(s, { query: '我喜欢什么测试食物', channel: 'main', accessScope: 'private' });
+  const t1 = Date.now();
+  const re = s.rebuildDerived();
+  const t2 = Date.now();
+  assert.ok(r.adopted.length >= 1);
+  assert.ok(re.claims >= 300);
+  assert.ok(t1 - t0 < 2000, 'retrieve slow: ' + (t1 - t0));
+  assert.ok(t2 - t1 < 5000, 'reindex slow: ' + (t2 - t1));
+});
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

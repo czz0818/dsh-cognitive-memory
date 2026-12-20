@@ -1,0 +1,31 @@
+{
+  "name": "dsh-cognitive-memory",
+  "version": "1.0.0",
+  "description": "自我意识觉醒 · MEMORY NEBULA（认知星云）：为大肥鱼打造的本机持续认知系统——事实与证据链、多路检索、采信门控、慢变画像、独立纠偏、睡眠整合与可审计治理，主对话与 QQ Agent 共享。",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml", "locale", "README.md"],
+  "dsh": {
+    "engines": { "dsh": ">=0.2.0-rc.1 <0.3.0-0" },
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-client-ui-commands",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "license": "MIT"
+}

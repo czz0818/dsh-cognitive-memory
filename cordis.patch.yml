@@ -1,0 +1,26 @@
+# 自我意识觉醒插件：召回/写入门控/工具/系统提示
+- insert:
+    - id: cognitive-memory
+      name: dsh-cognitive-memory
+      config:
+        enabled: true
+        injectEnabled: true
+        captureEnabled: true
+        correctionEnabled: true
+        correctionMinScore: 0.6
+        promptEnabled: true
+        toolsEnabled: true
+        budgetChars: 1400
+        dailyInjectChars: 60000
+        dailyInjectTokens: 40000
+        heartbeatEnabled: false
+        heartbeatIntervalMs: 60000
+        llmEnabled: false
+        llmUseMain: true
+        llmProvider: ""
+        llmModel: ""
+        dailyLlmTokens: 20000
+        llmMaxTokens: 500
+        embedEnabled: false
+        embedEndpoint: ""
+        embedModel: ""

@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+*.log
+*.db
+*.db-shm
+*.db-wal
+memory.db*
+backups/
+dist/
+*.zip
+coverage/
+.DS_Store
+Thumbs.db
