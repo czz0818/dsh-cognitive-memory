@@ -112,7 +112,16 @@
 - **批量优化（P1/P2 补）**：纠偏门控新增 `correctionDisabledDomains` 与 `quietHours` 配置并在校准镜像中引用锚点边界；风险词表扩充；待机队列 `waitConditionMet` 支持“提到X”/日期条件，heartbeat 按条件过滤并记录 `NO_ACTIVE_DRIVE`（1h 节流）；新增 `seed-suite.js` 与 `GET /eval/seed`（DQA/SMR/承诺召回/正负变体种子评估）；新增 `rebuildDerived()` 与 `POST /reindex`（重算 claims.vector 并重建 FTS）；新配置键加入 ALLOWED 与 config 字符串白名单。
 - **剩余八项收尾**：睡眠整合补齐事实→claim 回填与三级遗忘（episode 归档/过期承诺/候选画像退役）；fact_links 事实级超图 1–2 跳并接入 graphSearch；集体记忆来源信誉与低信誉隔离、冲突 promote 走 supersede 仲裁；`POST /import` 支持明文/加密备份导入恢复；定时备份 `backupIntervalHours` + `scheduledBackup`；`GET /stats` 容量/计数统计；`DSH_COGMEM_API_TOKEN` 可选保护敏感端点；设置页加入纠偏领域/禁扰时段/自动备份间隔；UI 路由静态校验。
 - **深度优化收尾**：本地向量语义主题回退（`model:'local'`，睡眠整合自动跑本地语义主题）；意图新增 relation_context / pattern_observation / correction_eval 与 relation_context 标志；信念新增 PROFILE 软衰减（180 天低置信转 profile，新证据自动复活）；turn-stopping 新增回复后锚点漂移审计 `anchor_drift_response`；LLM 抽取写 `llm_trait_extract` 审计；指标新增 `latency_avg_ms / identity_drift_count / usage_today_tokens` 与 `latency_log`；`GET /sync/export?since=` 增量导出 + `POST /sync/import` 导入；300 claim 性能冒烟测试；LLM 批评者支持 `llmCriticProvider / llmCriticModel` 独立路由（设置页可填，留空跟随主模型）。
-- 测试：`node test/test.mjs`（58/58 通过）。
+- **V3 P0 进展（Batch 2/3）**：
+  - Batch 2：v3 数据迁移（neuromod_state/somas/tunnels/soma_versions/candidates/tickets/sleep_summaries/calibration_log/multimodal_assets/dmn_logs 表 + facts/claims 扩展字段）与内感受状态引擎 `lib/neuromod.js`（四递质/身体时钟/快慢变量/tick 恢复与上下限/用户活动/pause/reset/summary/bias），API `/neuromod/state`、`/neuromod/tick`、`/v3/pause`、`/v3/reset`。
+  - Batch 3：体验联想层 `lib/experience.js`（胞体-隧道、Fact 证据关联、floor_protected、FSRS 幂律衰减、active/dormant、PPR 扩散/侧抑制/95% 截断、回忆路径与强化、backfill 去重），API `/v3/somas`、`/v3/recall`、`/v3/experience/stats`。
+- **V3 P0 进展（Batch 4）**：`core.retrieve` 接入 PPR 胞体召回（ppr 信号映射到关联 claim）、`neuromod` 状态偏置调制检索深度与排序，`packMemoryBlock` 注入【回忆#id|激活|保护】行与路径；测试 64/64。
+- **V3 P0 进展（Batch 5）**：新增 `lib/actions.js` 行动层——候选效用/冲突熵/动态阈值竞争、Ticket 签发、默认 shadow 模式执行门控（白名单、高风险确认）、ExecutionResult 写回原始 Fact 并联动胞体与 DA 状态；API `/v3/candidates`、`/v3/competition`、`/v3/tickets`、`/v3/tickets/execute`。
+- **V3 P0 进展（Batch 6）**：新增只读投影层 `lib/projection.js`（state、八脑区聚合脑图、回忆芯片）与 SSE `/projection/stream`、API `/projection/state`、`/projection/brainmap`、`/projection/recall`；UI v0 增加实时投影面板、顶栏醒/困/睡+胞体/隧道数、EventSource SSE（8s 轮询兜底）。
+- **V3 P1 进展（Batch 7）**：新增 `lib/dmn.js`（自发思绪/机会生成/待机重评估，只产候选不执行）、`lib/sleep.js`（NREM 重放、相似胞体版本化合并、floor_protected 不合并、身体时钟恢复、睡眠汇总），`lib/experience.js` 增加五类隧道与 `addTunnel`、因果隧道自动建边；API `/v3/dmn/run`、`/v3/dmn/logs`、`/v3/sleep/summaries`、`/v3/sleep/run`。
+- **V3 P1 进展（Batch 8）**：expressionGate 增加新奇度/冷却/频率预算/时机抖动提示；heartbeat 接入新门控与 proactive_sent/proactive_blocked 审计；neuromod 增加状态快照与漂移；eval 增加主动行为/时机/状态漂移/ticket/soma/sleep/DMN 指标；seed suite 增加 naive baseline A/B 对比。
+- **V3 P1 进展（Batch 9）**：投影脑图增加八脑区布局坐标、节点坐标与注意力焦点；UI 增加 SVG 脑图（节点/边、焦点高亮、PPR 回忆路径脉冲动画）、回忆预览输入与路径摘要芯片；新增本地迁移演练报告 `V3_REHEARSAL_REPORT.md`。
+- 测试：`node test/test.mjs`（72/72 通过）。
 
 ## 侧边栏控制台（lib/client.js）
 - 左侧栏入口「自我意识觉醒」：总览 / 功能说明 / 对话流水 / 记忆管理 / 画像 / 决策账本 / 治理 / 设置与预算。

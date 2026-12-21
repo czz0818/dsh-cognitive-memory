@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CognitiveStore } from '../lib/store.js';
-import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet } from '../lib/core.js';
+import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
@@ -14,6 +14,12 @@ import { scheduledBackup } from '../lib/backup-schedule.js';
 import { importSnapshot, exportSyncSnapshot } from '../lib/transfer.js';
 import { generateImprovementProposals, applyImprovementProposal, rejectImprovementProposal } from '../lib/improve.js';
 import { runSeedSuite } from '../lib/seed-suite.js';
+import { getNeuromodState, tickNeuromod, neuromodSummary, neuromodBias, noteUserActivity, resetNeuromod, setNeuromodPaused, NEUROMOD_DEFAULTS, recordStateSnapshot } from '../lib/neuromod.js';
+import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel } from '../lib/experience.js';
+import { computeUtility, createCandidate, getCandidate, runCompetition, issueTicket, getTicket, executeTicket, listTickets } from '../lib/actions.js';
+import { getProjectionState, getBrainmap, getRecallChip } from '../lib/projection.js';
+import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
+import { runSleepCore } from '../lib/sleep.js';
 
 function tempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogmem-'));
@@ -1024,6 +1030,333 @@ test('P2 perf smoke: 300 claims retrieve and reindex in budget', () => {
   assert.ok(t1 - t0 < 2000, 'retrieve slow: ' + (t1 - t0));
   assert.ok(t2 - t1 < 5000, 'reindex slow: ' + (t2 - t1));
 });
+
+test('V3 P0 migration: new tables/columns exist and init is idempotent', () => {
+  const { s, dir } = tempStore();
+  const tables = s.all("SELECT name FROM sqlite_master WHERE type='table'", []).map((x) => x.name);
+  for (const t of ['neuromod_state', 'somas', 'tunnels', 'soma_versions', 'candidates', 'tickets', 'sleep_summaries', 'calibration_log', 'multimodal_assets', 'dmn_logs']) assert.ok(tables.includes(t), 'missing table ' + t);
+  const factCols = s.all("PRAGMA table_info(facts)", []).map((x) => x.name);
+  for (const c of ['valid_from', 'valid_to', 'decay_policy', 'floor_protected', 'source_tier']) assert.ok(factCols.includes(c), 'missing fact col ' + c);
+  const claimCols = s.all("PRAGMA table_info(claims)", []).map((x) => x.name);
+  for (const c of ['belief_state', 'floor_protected']) assert.ok(claimCols.includes(c), 'missing claim col ' + c);
+  const st = s.get("SELECT * FROM neuromod_state WHERE id = 1", []);
+  assert.ok(st && Number(st.da) === 0.5);
+  assert.ok(s.get("SELECT v FROM settings WHERE k = 'schema_v3'", []));
+  const s2 = new CognitiveStore(path.join(dir, 'memory.db')); s2.init(); s2.init();
+  assert.equal(Number(s2.get("SELECT COUNT(*) AS n FROM neuromod_state", []).n), 1);
+});
+
+test('V3 P0 neuromod: tick recovery/clip, user activity, pause/reset, summary/bias', () => {
+  const { s } = tempStore();
+  const t0 = Date.now();
+  const st = getNeuromodState(s);
+  assert.equal(Number(st.da), 0.5);
+  s.run("UPDATE neuromod_state SET fatigue = 0.95, sleep_debt = 0.9, ne = 0.99, boredom = 0.8 WHERE id = 1", []);
+  const r = tickNeuromod(s, { now: t0 + 3600 * 1000, events: { resting: true, sleepHours: 1 } });
+  assert.ok(r.state.fatigue < 0.95);
+  assert.ok(r.state.sleep_debt < 0.9);
+  assert.ok(r.state.ne <= 1 && r.state.ne >= 0);
+  assert.ok(r.summary && typeof r.summary.mode === 'string' && typeof r.summary.summary === 'string');
+  assert.equal(r.bias.stateOnly, true);
+  assert.ok(typeof r.bias.retrievalDepth === 'number' && typeof r.bias.expressionThreshold === 'number');
+  const before = getNeuromodState(s);
+  const afterUser = noteUserActivity(s, t0 + 3600 * 1000 + 60000);
+  assert.ok(afterUser.ne >= before.ne);
+  assert.equal(afterUser.idle_time, 0);
+  assert.ok(afterUser.last_user_at > 0);
+  setNeuromodPaused(s, true);
+  const rp = tickNeuromod(s, { now: t0 + 7200 * 1000 });
+  assert.equal(rp.paused, true);
+  setNeuromodPaused(s, false);
+  const rr = resetNeuromod(s, t0 + 7200 * 1000);
+  assert.ok(Math.abs(rr.fatigue - NEUROMOD_DEFAULTS.fatigue) < 0.001);
+  assert.ok(Math.abs(rr.da - NEUROMOD_DEFAULTS.da) < 0.001);
+  s.run("UPDATE neuromod_state SET fatigue = 0.95, sleep_debt = 0.9 WHERE id = 1", []);
+  const hb = neuromodBias(getNeuromodState(s));
+  assert.equal(hb.suppressProactive, true);
+});
+
+test('V3 P0 experience: soma creation links raw Fact, floor protection, semantic tunnels, backfill dedupe', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const t0 = Date.now();
+  const f1 = s.addFact({ content: '我喜欢喝咖啡，也喜欢拿铁咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: t0, floor: 0.5 });
+  const f2 = s.addFact({ content: '今天下午喝了一杯热咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 2, episodeId: ep, observedAt: t0 + 60000 });
+  const so1 = createSomaFromFact(s, s.getFact(f1));
+  const so2 = createSomaFromFact(s, s.getFact(f2));
+  assert.ok(so1 && so2);
+  assert.equal(so1.fact_id, f1);
+  assert.equal(so1.floor_protected, 1);
+  assert.equal(s.getFact(f1).floor_protected, 1);
+  assert.ok(s.factsForTarget('soma', so1.id).some((f) => f.id === f1));
+  const tun = s.all("SELECT * FROM tunnels WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)", [so1.id, so2.id, so2.id, so1.id]);
+  assert.ok(tun.some((x) => x.tunnel_type === 'semantic'), JSON.stringify(tun));
+  assert.equal(backfillSomas(s, 10), 0);
+  const f3 = s.addFact({ content: '未来的咖啡计划', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 3, episodeId: ep, observedAt: t0 + 120000 });
+  assert.equal(backfillSomas(s, 10), 1);
+  assert.equal(backfillSomas(s, 10), 0);
+  const stats = somaStats(s);
+  assert.ok(stats.counts.active >= 3);
+  assert.ok(stats.tunnels >= 1);
+});
+
+test('V3 P0 experience: FSRS-like decay to dormant, protected stays active above floor', () => {
+  const { s } = tempStore();
+  const t0 = Date.now() - 30 * 86400000;
+  const old = createSoma(s, { summary: '很久以前的一件普通小事', createdAt: t0, currentStrength: 0.8, stability: 0.3, floorProtected: false });
+  const core = createSoma(s, { summary: '核心承诺永远不要忘记', createdAt: t0, currentStrength: 1, stability: 0.3, floorProtected: true });
+  const r = tickSomas(s, Date.now());
+  assert.ok(r.decayed >= 2);
+  const a = getSoma(s, old.id); const b = getSoma(s, core.id);
+  assert.equal(a.status, 'dormant');
+  assert.ok(a.current_strength < 0.5);
+  assert.equal(b.status, 'active');
+  assert.ok(b.current_strength >= 0.6);
+  assert.equal(s.all("SELECT * FROM somas WHERE status = 'forgotten'", []).length, 0);
+  const ds = decayScore(1, 10, 0.5, 0.05, false);
+  assert.ok(ds.strength < 1 && ds.strength >= 0.05);
+});
+
+test('V3 P0 experience: PPR recall follows tunnels, side inhibition reduces rival, recall strengthens', () => {
+  const { s } = tempStore();
+  const a = createSoma(s, { summary: '用户最喜欢的咖啡是冰美式', createdAt: Date.now(), currentStrength: 0.9, stability: 0.5 });
+  const b = createSoma(s, { summary: '用户每天早晨都要喝咖啡', createdAt: Date.now(), currentStrength: 0.7, stability: 0.5 });
+  const c = createSoma(s, { summary: '关于茶叶的无关内容', createdAt: Date.now(), currentStrength: 0.8, stability: 0.5 });
+  s.run("UPDATE somas SET embedding_json = ? WHERE id = ?", [JSON.stringify(hashVec('我想喝咖啡', 64)), a.id]);
+  s.run("UPDATE somas SET embedding_json = ? WHERE id = ?", [JSON.stringify(hashVec('咖啡 茶叶', 64)), c.id]);
+  s.run("INSERT OR REPLACE INTO tunnels(from_id, to_id, weight, tunnel_type, last_co_activation, inhibitory, updated_at) VALUES(?,?,?,?,?,?,?)", [a.id, b.id, 0.9, 'semantic', Date.now(), 0, Date.now()]);
+  s.run("INSERT OR REPLACE INTO tunnels(from_id, to_id, weight, tunnel_type, last_co_activation, inhibitory, updated_at) VALUES(?,?,?,?,?,?,?)", [b.id, a.id, 0.9, 'semantic', Date.now(), 0, Date.now()]);
+  s.run("INSERT OR REPLACE INTO tunnels(from_id, to_id, weight, tunnel_type, last_co_activation, inhibitory, updated_at) VALUES(?,?,?,?,?,?,?)", [a.id, c.id, 0.8, 'semantic', Date.now(), 0.9, Date.now()]);
+  const withInh = pprRecall(s, '我想喝咖啡', { topM: 5 });
+  s.run("UPDATE tunnels SET inhibitory = 0 WHERE from_id = ? AND to_id = ?", [a.id, c.id]);
+  const noInh = pprRecall(s, '我想喝咖啡', { topM: 5 });
+  const actW = (withInh.find((x) => x.id === c.id) || {}).activation || 0;
+  const actN = (noInh.find((x) => x.id === c.id) || {}).activation || 0;
+  assert.ok(actW < actN, JSON.stringify({ withInh, noInh }));
+  const res = recallWithPath(s, '我想喝咖啡', { topM: 5, now: Date.now() });
+  assert.ok(res.activated.some((x) => x.id === a.id));
+  assert.ok(res.activated.some((x) => x.id === b.id), JSON.stringify(res));
+  const afterA = getSoma(s, a.id);
+  assert.ok(afterA.current_strength > 0.9, 'recall should strengthen');
+  assert.ok(Number(afterA.last_accessed_at) > 0);
+});
+
+test('V3 P0 retrieval integration: PPR somas surface linked claims and state bias modulates depth', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const t0 = Date.now();
+  const f1 = s.addFact({ content: '用户最喜欢的咖啡是冰美式', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: t0, floor: 0.5 });
+  const c1 = s.addClaim({ subject: '用户', predicate: '最喜欢', object: '冰美式', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.linkEvidence('claim', c1.id, f1, 'supports');
+  const so = createSomaFromFact(s, s.getFact(f1));
+  assert.ok(so && so.id);
+  s.run("UPDATE somas SET embedding_json = ? WHERE id = ?", [JSON.stringify(hashVec('我想喝咖啡', 64)), so.id]);
+  const r = retrieve(s, { query: '我想喝咖啡', channel: 'main', accessScope: 'private' });
+  assert.ok(Array.isArray(r.somas) && r.somas.length >= 1, JSON.stringify(r.somas));
+  assert.equal(r.somas[0].id, so.id);
+  const hit = r.adopted.find((x) => x.kind === 'claim' && x.id === c1.id);
+  assert.ok(hit && hit.signals.includes('ppr'), JSON.stringify(r.adopted));
+  assert.ok(r.stateBias && typeof r.stateBias.retrievalDepth === 'number');
+  s.run("UPDATE neuromod_state SET ach = 0.9, cognitive_load = 0.2 WHERE id = 1", []);
+  const deep = retrieve(s, { query: '我想喝咖啡', channel: 'main', accessScope: 'private' });
+  s.run("UPDATE neuromod_state SET ach = 0.2, cognitive_load = 0.2 WHERE id = 1", []);
+  const shallow = retrieve(s, { query: '我想喝咖啡', channel: 'main', accessScope: 'private' });
+  assert.ok(deep.stateBias.retrievalDepth >= shallow.stateBias.retrievalDepth);
+  const pipe = runTurnPipeline(s, { query: '我想喝咖啡', channel: 'main', accessScope: 'private', budgetChars: 2400 });
+  assert.equal(pipe.skip, false, JSON.stringify({ self: pipe.selfAssessment, review: pipe.review }));
+  assert.ok(pipe.block.includes('回忆#') && pipe.block.includes('冰美式'), pipe.block);
+  assert.ok(Array.isArray(pipe.somas) && pipe.somas.length >= 1);
+});
+
+test('V3 P0 actions: utility, threshold conflict, competition selects best and tickets', () => {
+  const { s } = tempStore();
+  const u = computeUtility({ motivation: 1, expected_reward: 1, cost: 0, social_cost: 0, risk: 0 });
+  assert.equal(u, 2);
+  const low = createCandidate(s, { action_type: 'remind', target: '低价值', motivation: 0.1, expected_reward: 0.1, cost: 0.5, risk: 0.5, social_cost: 0.2 });
+  const high = createCandidate(s, { action_type: 'remind', target: '高价值', motivation: 0.9, expected_reward: 0.9, cost: 0.1, risk: 0.1, social_cost: 0.1 });
+  const expired = createCandidate(s, { action_type: 'remind', target: '过期', motivation: 0.9, expected_reward: 0.9, expiry: Date.now() - 1000 });
+  assert.ok(low.utility < high.utility);
+  const r = runCompetition(s, { baseThreshold: 0.55, conflictWeight: 0.5, now: Date.now() });
+  assert.ok(r.selected && r.selected.target === '高价值');
+  assert.ok(r.ticket && r.ticket.status === 'issued');
+  assert.ok(r.conflict > 0 && r.threshold >= 0.55);
+  assert.equal(getCandidate(s, expired.id).status, 'expired');
+  const lowOnly = createCandidate(s, { action_type: 'wait', target: '继续积累', motivation: 0.1, expected_reward: 0.1, cost: 0.5, risk: 0.5 });
+  const r2 = runCompetition(s, { baseThreshold: 5, now: Date.now() });
+  assert.equal(r2.selected, null);
+  assert.equal(getCandidate(s, lowOnly.id).status, 'proposed');
+});
+
+test('V3 P0 actions: ticket shadow default, whitelist/confirm gate, execution writes result Fact + soma + neuromod', async () => {
+  const { s } = tempStore();
+  const c = createCandidate(s, { action_type: 'remind', target: '喝水', motivation: 0.9, expected_reward: 0.8, cost: 0.1, risk: 0.2, social_cost: 0.05 });
+  const t = issueTicket(s, c.id, { now: Date.now(), expiry: Date.now() + 60000 });
+  assert.ok(t && t.status === 'issued');
+  const sh = await executeTicket(s, t.id, { now: Date.now() });
+  assert.equal(sh.ok, false);
+  assert.equal(sh.shadow, true);
+  assert.equal(sh.reason, 'SHADOW_MODE');
+  assert.equal(getTicket(s, t.id).status, 'issued');
+  const beforeDa = getNeuromodState(s).da;
+  const noWl = await executeTicket(s, t.id, { execute: true, now: Date.now(), executor: async () => ({ ok: true, output: 'done' }) });
+  assert.equal(noWl.ok, false);
+  assert.equal(noWl.reason, 'NOT_WHITELISTED');
+  const ok = await executeTicket(s, t.id, { execute: true, whitelist: ['remind'], now: Date.now(), executor: async () => ({ ok: true, output: '已提醒喝水' }) });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.status, 'done');
+  assert.ok(ok.factId != null);
+  const fact = s.getFact(ok.factId);
+  assert.ok(fact && fact.source_type === 'execution' && fact.content.includes('已提醒喝水'));
+  assert.equal(getTicket(s, t.id).status, 'done');
+  assert.ok(s.all("SELECT * FROM somas WHERE fact_id = ?", [ok.factId]).length >= 1);
+  assert.ok(getNeuromodState(s).da >= beforeDa - 1e-9);
+  const c2 = createCandidate(s, { action_type: 'remind', target: '高风险', motivation: 0.9, expected_reward: 0.8, cost: 0.1, risk: 0.9 });
+  const t2 = issueTicket(s, c2.id, { now: Date.now(), expiry: Date.now() + 60000 });
+  const hi = await executeTicket(s, t2.id, { execute: true, whitelist: ['remind'], now: Date.now(), executor: async () => ({ ok: true }) });
+  assert.equal(hi.ok, false);
+  assert.equal(hi.reason, 'CONFIRM_REQUIRED');
+  const hi2 = await executeTicket(s, t2.id, { execute: true, confirmed: true, whitelist: ['remind'], now: Date.now(), executor: async () => ({ ok: true, output: 'ok' }) });
+  assert.equal(hi2.ok, true);
+});
+
+test('V3 P0 projection: state/brainmap/recall are read-only and reflect neuromod/somas', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const t0 = Date.now();
+  const f1 = s.addFact({ content: '用户喜欢的咖啡是冰美式', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: t0 });
+  const f2 = s.addFact({ content: '用户决定周末去咖啡店', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 2, episodeId: ep, observedAt: t0 + 1000 });
+  createSomaFromFact(s, s.getFact(f1));
+  createSomaFromFact(s, s.getFact(f2));
+  const snap = () => ({ audit: Number(s.get("SELECT COUNT(*) AS n FROM audit", []).n), somas: Number(s.get("SELECT COUNT(*) AS n FROM somas", []).n), tunnels: Number(s.get("SELECT COUNT(*) AS n FROM tunnels", []).n), nm: Number(s.get("SELECT updated_at FROM neuromod_state WHERE id = 1", []).updated_at) });
+  const before = snap();
+  const proj = getProjectionState(s);
+  const bm = getBrainmap(s, { limit: 10 });
+  const rc = getRecallChip(s, '咖啡');
+  assert.equal(proj.readOnly, true);
+  assert.equal(proj.flags.projectionReadOnly, true);
+  assert.ok(proj.topbar && proj.topbar.activeSomas >= 2);
+  assert.ok(proj.neuromod && typeof proj.neuromod.da === 'number');
+  assert.ok(proj.somas.total >= 2);
+  assert.ok(Array.isArray(proj.recentSomas) && proj.recentSomas.length >= 2);
+  assert.equal(bm.regions.length, 8);
+  assert.equal(bm.readOnly, true);
+  assert.ok(bm.nodes.length >= 2);
+  assert.ok(Number.isFinite(bm.nodes[0].x) && Number.isFinite(bm.nodes[0].y));
+  assert.ok(bm.regions.every((r) => Number.isFinite(r.cx)));
+  assert.ok(proj.attentionFocus && proj.attentionFocus.somaId);
+  assert.ok(bm.regions.some((r) => r.count >= 1));
+  assert.equal(rc.readOnly, true);
+  assert.ok(rc.total >= 1);
+  assert.ok(rc.activated[0].summary.includes('咖啡'));
+  assert.deepEqual(snap(), before);
+});
+
+test('V3 P1 dmn: causal tunnel, spontaneous/opportunity/standby candidates without execution', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const f1 = s.addFact({ content: '用户很喜欢和朋友讨论咖啡烘焙', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: now - 5 * 86400000 });
+  const f2 = s.addFact({ content: '周末打算去咖啡店尝试手冲咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 2, episodeId: ep, observedAt: now - 4 * 86400000 });
+  const a = createSomaFromFact(s, s.getFact(f1));
+  const b = createSomaFromFact(s, s.getFact(f2));
+  s.run("UPDATE somas SET last_accessed_at = ? WHERE id IN (?,?)", [now - 10 * 86400000, a.id, b.id]);
+  assert.ok(addTunnel(s, a.id, b.id, 'causal', 0.5, { now }));
+  const ct = s.get("SELECT * FROM tunnels WHERE from_id = ? AND to_id = ? AND tunnel_type = 'causal'", [a.id, b.id]);
+  assert.ok(ct && Number(ct.weight) >= 0.5);
+  assert.equal(addTunnel(s, a.id, b.id, 'bad_type', 0.5), false);
+  const dmn = generateSpontaneousCandidates(s, { now, limit: 1 });
+  assert.ok(dmn.generated >= 1, JSON.stringify(dmn));
+  assert.equal(dmn.candidates[0].status, 'proposed');
+  assert.ok(s.all("SELECT * FROM dmn_logs", []).length >= 1);
+  s.addCommitment({ text: '交周报', dueAt: now + 3600000, priority: 0.8, channel: 'main', visibility: 'private' });
+  const opp = generateOpportunityCandidates(s, { now });
+  assert.ok(opp.candidates.some((c) => c.action_type === 'reminder'), JSON.stringify(opp));
+  s.addWait('稍后提醒我喝咖啡', now - 1000, '提到:咖啡');
+  const sb = reevaluateStandby(s, { now, contextText: '我想喝咖啡了' });
+  assert.ok(sb.generated >= 1, JSON.stringify(sb));
+  assert.ok(sb.candidates.some((c) => c.action_type === 'standby_expression'));
+  assert.equal(s.all("SELECT * FROM tickets", []).length, 0);
+  assert.equal(s.all("SELECT * FROM facts WHERE source_type = 'execution'", []).length, 0);
+});
+
+test('V3 P1 sleep: NREM replay, versioned merge, protected untouched, body clock recovery', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const a = createSoma(s, { summary: '用户喜欢喝咖啡拿铁', createdAt: now - 100000, currentStrength: 0.9, stability: 0.5 });
+  const b = createSoma(s, { summary: '用户喜欢喝咖啡拿铁', createdAt: now - 90000, currentStrength: 0.6, stability: 0.5 });
+  const fp = createSoma(s, { summary: '核心承诺：不要熬夜', createdAt: now - 80000, currentStrength: 0.9, stability: 0.5, floorProtected: true });
+  s.run("UPDATE somas SET embedding_json = ? WHERE id = ?", [JSON.stringify(hashVec('用户喜欢喝咖啡拿铁', 64)), a.id]);
+  s.run("UPDATE somas SET embedding_json = ? WHERE id = ?", [JSON.stringify(hashVec('用户喜欢喝咖啡拿铁', 64)), b.id]);
+  s.run("INSERT OR REPLACE INTO tunnels(from_id, to_id, weight, tunnel_type, last_co_activation, inhibitory, updated_at) VALUES(?,?,?,?,?,?,?)", [a.id, b.id, 0.5, 'semantic', now, 0, now]);
+  s.run("UPDATE neuromod_state SET fatigue = 0.8, sleep_debt = 0.7 WHERE id = 1", []);
+  const r = runSleepCore(s, { now, sleepHours: 2, maxMerges: 2, trigger: 'test' });
+  assert.ok(r.nrem.replayed >= 2);
+  assert.ok(r.nrem.strengthened >= 1);
+  assert.ok(r.merge.merged >= 1, JSON.stringify(r.merge));
+  const b2 = getSoma(s, b.id);
+  assert.equal(b2.status, 'dormant');
+  const a2 = getSoma(s, a.id);
+  assert.ok(Number(a2.version) >= 2);
+  assert.ok(s.all("SELECT * FROM soma_versions WHERE soma_id = ?", [a.id]).length >= 1);
+  const fp2 = getSoma(s, fp.id);
+  assert.equal(fp2.summary, '核心承诺：不要熬夜');
+  assert.equal(fp2.status, 'active');
+  const nm = getNeuromodState(s);
+  assert.ok(Number(nm.fatigue) < 0.8);
+  assert.ok(Number(nm.sleep_debt) < 0.7);
+  assert.ok(s.all("SELECT * FROM sleep_summaries", []).length >= 1);
+});
+
+test('V3 P1 expression gate: novelty, cooldown, frequency budget, timing jitter', () => {
+  const g0 = expressionGate({ urgency: 0.8, hour: 10 });
+  assert.equal(g0.allow, true);
+  const g1 = expressionGate({ urgency: 0.8, hour: 10, text: '重复的提醒内容', recentTexts: ['重复的提醒内容'], noveltyThreshold: 0.3 });
+  assert.equal(g1.allow, false);
+  assert.equal(g1.reason, 'LOW_NOVELTY');
+  const g2 = expressionGate({ urgency: 0.8, hour: 10, cooldownActive: true });
+  assert.equal(g2.allow, false); assert.equal(g2.reason, 'COOLDOWN');
+  const g3 = expressionGate({ urgency: 0.8, hour: 10, proactiveToday: 5, maxProactiveToday: 3 });
+  assert.equal(g3.allow, false); assert.equal(g3.reason, 'FREQUENCY_BUDGET');
+  const gn = computeNovelty('全新的消息', ['完全无关内容']);
+  assert.ok(gn >= 0 && gn <= 1);
+  const g4 = expressionGate({ urgency: 0.4, hour: 10, focus: true, fatigue: 0.5, sleepDebt: 0.3, jitterSeed: 7 });
+  assert.ok(g4.allow && g4.timingDelayHintMs > 0);
+  const g5 = expressionGate({ urgency: 1, hour: 10, emergency: true });
+  assert.equal(g5.allow, true); assert.equal(g5.timingDelayHintMs, 0);
+});
+
+test('V3 P1 eval: proactive block/timing metrics, state drift, ticket/soma metrics', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  recordStateSnapshot(s, now - 2 * 86400000);
+  s.run("UPDATE neuromod_state SET da = 0.9, ne = 0.8, fatigue = 0.7 WHERE id = 1", []);
+  s.audit('proactive_sent', 'heartbeat', null, { delayMs: 120, text: '提醒' });
+  s.audit('proactive_blocked', 'heartbeat', null, { reason: 'LOW_NOVELTY' });
+  const m = computeMetrics(s);
+  assert.equal(m.proactive_sent_count, 1);
+  assert.equal(m.proactive_blocked_count, 1);
+  assert.equal(m.proactive_block_rate, 0.5);
+  assert.equal(m.timing_delay_avg_ms, 120);
+  assert.ok(m.state_drift_7d > 0, String(m.state_drift_7d));
+  assert.equal(typeof m.somas_total, 'number');
+  assert.equal(typeof m.tunnels_total, 'number');
+  assert.equal(typeof m.tickets_total, 'number');
+  assert.equal(typeof m.sleep_summaries_count, 'number');
+});
+
+test('V3 P1 seed suite A/B: gated retrieval false injection not worse than naive baseline', () => {
+  const r = runSeedSuite();
+  assert.ok(r.ab && typeof r.ab.baseline_false_injection_rate === 'number' && typeof r.ab.gate_false_injection_rate === 'number');
+  assert.ok(r.ab.gate_false_injection_rate <= r.ab.baseline_false_injection_rate);
+  assert.ok(r.ab.gate_recall >= r.ab.baseline_recall - 1e-9);
+});
+
+
+
+
+
+
+
 
 
 
