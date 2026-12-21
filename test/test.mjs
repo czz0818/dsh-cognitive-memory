@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CognitiveStore } from '../lib/store.js';
-import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
+import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
@@ -15,9 +15,12 @@ import { importSnapshot, exportSyncSnapshot } from '../lib/transfer.js';
 import { generateImprovementProposals, applyImprovementProposal, rejectImprovementProposal } from '../lib/improve.js';
 import { runSeedSuite } from '../lib/seed-suite.js';
 import { getNeuromodState, tickNeuromod, neuromodSummary, neuromodBias, noteUserActivity, resetNeuromod, setNeuromodPaused, NEUROMOD_DEFAULTS, recordStateSnapshot } from '../lib/neuromod.js';
-import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel } from '../lib/experience.js';
+import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel, forgetSoma, restoreSoma } from '../lib/experience.js';
 import { computeUtility, createCandidate, getCandidate, runCompetition, issueTicket, getTicket, executeTicket, listTickets } from '../lib/actions.js';
-import { getProjectionState, getBrainmap, getRecallChip } from '../lib/projection.js';
+import { getProjectionState, getBrainmap, getRecallChip, getSelfSummary } from '../lib/projection.js';
+import { writeNotebookEntry, listNotebook, addAsset, listAssets } from '../lib/notebook.js';
+import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autonomy.js';
+import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
 
@@ -1305,6 +1308,7 @@ test('V3 P1 sleep: NREM replay, versioned merge, protected untouched, body clock
   assert.ok(Number(nm.fatigue) < 0.8);
   assert.ok(Number(nm.sleep_debt) < 0.7);
   assert.ok(s.all("SELECT * FROM sleep_summaries", []).length >= 1);
+  assert.ok(s.all("SELECT * FROM notebook", []).length >= 1);
 });
 
 test('V3 P1 expression gate: novelty, cooldown, frequency budget, timing jitter', () => {
@@ -1350,6 +1354,173 @@ test('V3 P1 seed suite A/B: gated retrieval false injection not worse than naive
   assert.ok(r.ab.gate_false_injection_rate <= r.ab.baseline_false_injection_rate);
   assert.ok(r.ab.gate_recall >= r.ab.baseline_recall - 1e-9);
 });
+
+test('V3 P2 forgetting lifecycle: dormant->forgotten, floor protected, tombstone/restore soma/fact/claim', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const a = createSoma(s, { summary: '普通旧记忆', createdAt: now - 60 * 86400000, currentStrength: 0.05, stability: 0.1 });
+  s.run("UPDATE somas SET status = 'dormant', last_accessed_at = ? WHERE id = ?", [now - 60 * 86400000, a.id]);
+  const fp = createSoma(s, { summary: '核心承诺', createdAt: now - 60 * 86400000, currentStrength: 0.05, stability: 0.1, floorProtected: true });
+  s.run("UPDATE somas SET last_accessed_at = ? WHERE id = ?", [now - 60 * 86400000, fp.id]);
+  const tk = tickSomas(s, now, { limit: 100 });
+  assert.ok(tk.forgotten >= 1, JSON.stringify(tk));
+  assert.equal(getSoma(s, a.id).status, 'forgotten');
+  assert.notEqual(getSoma(s, fp.id).status, 'forgotten');
+  const ff = forgetSoma(s, fp.id, { reason: 'test' });
+  assert.equal(ff.ok, false); assert.equal(ff.reason, 'FLOOR_PROTECTED');
+  const rs = restoreSoma(s, a.id, { reason: 'appeal', mode: 'appeal' });
+  assert.equal(rs.ok, true); assert.equal(getSoma(s, a.id).status, 'active');
+  assert.ok(Number(getSoma(s, a.id).current_strength) >= 0.3);
+  const f1 = s.addFact({ content: '可墓碑事实', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's', eventSeq: 1, observedAt: now, floor: 0.3 });
+  s.run("UPDATE facts SET floor_protected = 1 WHERE id = ?", [f1]);
+  const tfp = s.tombstoneFact(f1, 'invalidate', 'test', 'user');
+  assert.equal(tfp.ok, false); assert.equal(tfp.reason, 'FLOOR_PROTECTED');
+  assert.equal(s.forgetFact(f1, 'invalidate', 'test', 'user'), false);
+  s.run("UPDATE facts SET floor_protected = 0 WHERE id = ?", [f1]);
+  const tf = s.tombstoneFact(f1, 'invalidate', 'test', 'user');
+  assert.equal(tf.ok, true); assert.equal(s.getFact(f1).status, 'invalidated'); assert.ok(s.getFact(f1));
+  const rf = s.restoreFact(f1, 'restore', 'user');
+  assert.equal(rf.ok, true); assert.equal(s.getFact(f1).status, 'active');
+  const ep = s.addEpisode({ sessionId: 's', channel: 'main', speaker: 'user', summary: 'x' });
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.8, sourceTrust: 0.8 }, ep);
+  assert.equal(s.retireClaim(c.id, 'forget'), true);
+  const rc = s.restoreClaim(c.id, 'restore', 'user');
+  assert.equal(rc.ok, true); assert.equal(rc.claim.status, 'active');
+  const logs = s.listForgetLog(100);
+  assert.ok(logs.some((l) => l.target_type === 'soma' && l.mode === 'appeal'));
+  assert.ok(logs.some((l) => l.target_type === 'fact' && l.mode === 'tombstone'));
+});
+
+test('V3 P2 correction grading: light observation / strong friction / hypothesis-only / opt-out', () => {
+  const { s } = tempStore();
+  const mkEv = (i, ctx) => {
+    const sid = 's' + (i % 2);
+    const ep = s.addEpisode({ sessionId: sid, channel: 'main', speaker: 'user', summary: 'x' });
+    const fid = s.addFact({ content: 'x', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: sid, eventSeq: i + 1, episodeId: ep, observedAt: Date.now() });
+    return { episodeId: ep, factId: fid, sessionId: sid, channel: 'main', context: ctx, quote: 'x' };
+  };
+  s.addTrait({ kind: 'decision_style', text: '倾向先问预算再报价', confidence: 0.9, strength: 0.6, evidence: [mkEv(0, 'work'), mkEv(1, 'finance'), mkEv(2, 'work'), mkEv(3, 'finance')], autoPromote: false });
+  const tr = s.listTraits({ query: '先问预算再报价' })[0];
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  const base = { store: s, query: '我该不该先问预算再报价，这个方案怎么决定', adopted: [{ kind: 'trait', id: tr.id, text: '倾向先问预算再报价' }], route: { highRisk: false, contested: false }, selfScore: 0.9, minSelfScore: 0.6 };
+  const g1 = correctionGate(base);
+  assert.equal(g1.applied, true, JSON.stringify(g1)); assert.equal(g1.level, 1);
+  assert.ok(g1.phrase.startsWith('轻量观察'));
+  const g2 = correctionGate({ ...base, query: '我该不该先问预算再报价并立即付款签合同', route: { highRisk: true, contested: false } });
+  assert.equal(g2.applied, true, JSON.stringify(g2)); assert.equal(g2.level, 2);
+  assert.ok(g2.phrase.startsWith('强校准摩擦'));
+  s.addTrait({ kind: 'habit', text: '习惯晚睡', confidence: 0.9, strength: 0.6, evidence: [mkEv(4, 'health'), mkEv(5, 'health')], autoPromote: false });
+  const tr2 = s.listTraits({ query: '习惯晚睡' })[0];
+  s.setTraitStatus(tr2.id, 'active', '', 'user');
+  const g3 = correctionGate({ store: s, query: '我是不是习惯晚睡', adopted: [{ kind: 'trait', id: tr2.id, text: '习惯晚睡' }], route: { highRisk: false, contested: false }, selfScore: 0.9, minSelfScore: 0.6 });
+  assert.equal(g3.applied, false); assert.equal(g3.level, 3);
+  assert.equal(g3.hypothesis, true); assert.ok(g3.phrase.includes('仅作假设'));
+  const g4 = correctionGate({ ...base, query: '不要提醒，我该不该先问预算再报价' });
+  assert.equal(g4.applied, false); assert.equal(g4.level, 0);
+});
+
+test('V3 P2 notebook/assets/self-summary: notes, multimodal assets, projection self', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const f = s.addFact({ content: '用户喜欢摄影和咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: now });
+  const so = createSomaFromFact(s, s.getFact(f));
+  const tr = s.addTrait({ kind: 'preference', text: '喜欢摄影', confidence: 0.8, strength: 0.7, evidence: [{ episodeId: ep, sessionId: 's1', channel: 'main', context: 'life', factId: f, quote: 'x' }], autoPromote: false });
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  s.run("INSERT INTO anchors(version, content, confirmed_by, confirmed_at, hash) VALUES(?,?,?,?,?)", [1, '我是喜欢摄影的用户，边界是不熬夜', 'user', now, 'h']);
+  const n1 = writeNotebookEntry(s, { kind: 'note', title: '读书摘记', body: '今天读了一本关于咖啡的书', tags: ['reading'], sourceSomaIds: [so.id] });
+  assert.ok(n1 && n1.id);
+  assert.equal(listNotebook(s, { limit: 5 })[0].title, '读书摘记');
+  assert.equal(n1.source_soma_ids[0], so.id);
+  const a1 = addAsset(s, { path: 'sandbox://drawing/test.svg', modality: 'image', caption: '手冲咖啡插画', soma_id: so.id, region_tags: ['temporal'], emotion_valence: 0.6, emotion_arousal: 0.4 });
+  assert.ok(a1 && a1.id);
+  assert.equal(listAssets(s, { limit: 5 })[0].caption, '手冲咖啡插画');
+  const summary = getSelfSummary(s);
+  assert.equal(summary.readOnly, true);
+  assert.ok(summary.anchor.includes('摄影'));
+  assert.ok(summary.traits.some((t) => t.text.includes('摄影')));
+  assert.equal(summary.regions.length, 8);
+  assert.ok(summary.counts.assets >= 1);
+  assert.ok(summary.notebook.length >= 1);
+  assert.ok(summary.topSomas.length >= 1);
+  const proj = getProjectionState(s);
+  assert.ok(proj.notebook && proj.notebook.length >= 1);
+  assert.ok(proj.recentAssets && proj.recentAssets.length >= 1);
+});
+
+test('V3 P2 autonomy: self-time modes generate candidates/notebook/assets without execution', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const f = s.addFact({ content: '用户最近在学习摄影和咖啡烘焙', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: now });
+  createSomaFromFact(s, s.getFact(f));
+  s.addCommitment({ text: '学习咖啡烘焙', dueAt: now + 86400000, priority: 0.8, channel: 'main', visibility: 'private' });
+  const off = runSelfTime(s, { now });
+  assert.equal(off.ok, false); assert.equal(off.reason, 'SELF_TIME_DISABLED');
+  const w = runSelfTime(s, { now, force: true, mode: 'wander', limit: 1 });
+  assert.equal(w.ok, true); assert.ok(Array.isArray(w.detail.candidates)); assert.ok(w.detail.generated >= 1);
+  const n = runSelfTime(s, { now: now + 1000, force: true, mode: 'notebook' });
+  assert.equal(n.ok, true); assert.ok(n.detail.entryId); assert.ok(listNotebook(s, { limit: 5, kind: 'self_time' }).length >= 1);
+  const sb = runSelfTime(s, { now: now + 2000, force: true, mode: 'sandbox' });
+  assert.equal(sb.ok, true); assert.equal(getCandidate(s, sb.detail.candidateId).action_type, 'sandbox_experiment');
+  const dr = runSelfTime(s, { now: now + 3000, force: true, mode: 'draw' });
+  assert.equal(dr.ok, true); assert.ok(listAssets(s, { limit: 5 }).some((a) => String(a.path).startsWith('sandbox://drawing/')));
+  const lr = runSelfTime(s, { now: now + 4000, force: true, mode: 'learn' });
+  assert.equal(lr.ok, true); assert.equal(getCandidate(s, lr.detail.candidateId).action_type, 'learn_topic');
+  assert.equal(s.all("SELECT * FROM tickets", []).length, 0);
+  assert.equal(s.all("SELECT * FROM facts WHERE source_type = 'execution'", []).length, 0);
+  assert.ok(s.all("SELECT * FROM self_time_log", []).length >= 5);
+});
+
+
+test('V3 P2 collective governance: 3-source+evidence threshold, conflict quarantine, user promote', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const f1 = s.addFact({ content: '来源A证据：用户爱喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: now });
+  const r1 = proposeCollectiveV3(s, { sourceAgent: 'agentA', subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.7, sourceTrust: 0.7, factId: f1, now });
+  assert.equal(r1.status, 'pending'); assert.equal(r1.supporters, 1);
+  const r2 = proposeCollectiveV3(s, { sourceAgent: 'agentB', subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.7, sourceTrust: 0.7, now });
+  assert.equal(r2.status, 'pending'); assert.equal(r2.supporters, 2);
+  const r3 = proposeCollectiveV3(s, { sourceAgent: 'agentC', subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.7, sourceTrust: 0.7, now });
+  assert.equal(r3.status, 'promoted', JSON.stringify(r3)); assert.ok(r3.claimId);
+  assert.equal(s.getClaim(r3.claimId).status, 'active');
+  const rc = proposeCollectiveV3(s, { sourceAgent: 'agentD', subject: '用户', predicate: '喜欢', object: '茶', confidence: 0.7, sourceTrust: 0.7, now });
+  assert.equal(rc.status, 'conflict'); assert.ok(rc.conflictWith);
+  assert.equal(s.listCollectiveProposals('conflict', 10).length, 1);
+  const cp = s.listCollectiveProposals('conflict', 10)[0];
+  const dec = decideCollectiveV3(s, cp.id, 'promote', 'user_confirmed');
+  assert.equal(dec.ok, true);
+  assert.ok(s.listCollectiveProposals('promoted', 20).some((p) => p.id === cp.id));
+  s.updateSourceReputation('agentBad', 'rejected', now);
+  s.updateSourceReputation('agentBad', 'rejected', now);
+  const q = proposeCollectiveV3(s, { sourceAgent: 'agentBad', subject: '用户', predicate: '喜欢', object: '酒', confidence: 0.6, sourceTrust: 0.3, now });
+  assert.equal(q.status, 'quarantined');
+  const stats = collectiveStats(s);
+  assert.ok(stats.counts.quarantined >= 1); assert.ok(stats.counts.promoted >= 1);
+});
+
+
+test('V3 P2 consequence/self-meta: consequence adjusts trait confidence and neuromod; meta reports drift', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const tr = s.addTrait({ kind: 'habit', text: '习惯晚睡', confidence: 0.5, strength: 0.5, evidence: [{ episodeId: ep, sessionId: 's1', channel: 'main', context: 'health', quote: 'x' }], autoPromote: false });
+  s.setTraitStatus(tr.id, 'active', '', 'user');
+  recordStateSnapshot(s, now - 2 * 86400000);
+  s.run("UPDATE neuromod_state SET da = 1, ne = 1, ach = 1, sht = 1, fatigue = 0.9, sleep_debt = 0.9, cognitive_load = 0.9, valence = 1, arousal = 1, boredom = 1, conflict = 1 WHERE id = 1", []);
+  const before = getNeuromodState(s).da;
+  const fail = recordConsequence(s, { kind: 'trait_feedback', sourceId: 'trait:' + tr.id, traitId: tr.id, success: false, reward: 0.2, note: '用户纠正', now });
+  assert.equal(fail.ok, true); assert.ok(fail.trait && fail.trait.after < 0.5);
+  assert.ok(Number(getNeuromodState(s).da) <= before);
+  assert.equal(s.all("SELECT * FROM consequences", []).length, 1);
+  const meta = getSelfMetaMemory(s);
+  assert.equal(meta.readOnly, true); assert.ok(meta.counts.consequences >= 1); assert.ok(meta.counts.self_time_log >= 0);
+  assert.ok(typeof meta.drift7d === 'number'); assert.ok(meta.drift7d > 0.25, String(meta.drift7d)); assert.equal(meta.driftAlert, true); assert.ok(meta.traitLowConfidence >= 0);
+});
+
+
+
 
 
 

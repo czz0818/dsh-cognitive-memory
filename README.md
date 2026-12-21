@@ -121,7 +121,11 @@
 - **V3 P1 进展（Batch 7）**：新增 `lib/dmn.js`（自发思绪/机会生成/待机重评估，只产候选不执行）、`lib/sleep.js`（NREM 重放、相似胞体版本化合并、floor_protected 不合并、身体时钟恢复、睡眠汇总），`lib/experience.js` 增加五类隧道与 `addTunnel`、因果隧道自动建边；API `/v3/dmn/run`、`/v3/dmn/logs`、`/v3/sleep/summaries`、`/v3/sleep/run`。
 - **V3 P1 进展（Batch 8）**：expressionGate 增加新奇度/冷却/频率预算/时机抖动提示；heartbeat 接入新门控与 proactive_sent/proactive_blocked 审计；neuromod 增加状态快照与漂移；eval 增加主动行为/时机/状态漂移/ticket/soma/sleep/DMN 指标；seed suite 增加 naive baseline A/B 对比。
 - **V3 P1 进展（Batch 9）**：投影脑图增加八脑区布局坐标、节点坐标与注意力焦点；UI 增加 SVG 脑图（节点/边、焦点高亮、PPR 回忆路径脉冲动画）、回忆预览输入与路径摘要芯片；新增本地迁移演练报告 `V3_REHEARSAL_REPORT.md`。
-- 测试：`node test/test.mjs`（72/72 通过）。
+- **V3 P2 进展（Batch 10）**：体验层遗忘生命周期（dormant→forgotten，floor_protected 永不遗忘）；新增胞体 forget/restore/appeal、Fact 墓碑/恢复（不物理删除）、claim 恢复；纠偏分级 L1 轻量观察/L2 强校准摩擦/L3 仅假设；新增 `/v3/somas/forget|restore`、`/v3/forget/appeal`、`/v3/facts/forget|restore`、`/v3/claims/restore`、`/v3/forgetting/log`。
+- **V3 P2 进展（Batch 11）**：新增本子 `lib/notebook.js`、多模态资产登记（复用 `multimodal_assets`）、自我摘要 `getSelfSummary`（身份锚点/ traits / 八脑区发育 / 睡眠摘要 / 本子 / 资产 / 承诺 / 决策）；睡眠自动写本子；API `/v3/notebook`、`/v3/assets`、`/projection/self`、`/v3/self/summary`；投影面板展示本子与资产芯片。
+- **V3 P2 进展（Batch 12）**：新增 `lib/autonomy.js`——自主时间（wander/notebook/sandbox/draw/learn，默认关闭 `v3SelfTimeEnabled`）、后果学习（`recordConsequence` 写库+调整 trait 置信度+状态更新）、自我元记忆（`getSelfMetaMemory` 漂移/警报/计数）；新增 API `/v3/self-time/run`、`/v3/self-time/log`、`/v3/self/meta`、`/v3/consequence`。
+- **V3 P2 进展（Batch 13）**：新增多 AI 集体记忆治理 `lib/collective.js`（3 来源 + 原始证据 + 平均信任门槛、低声誉隔离、跨 AI 冲突候诊、用户确认晋升）；新增 API `/v3/collective/propose`、`/v3/collective/decision`、`/v3/collective/stats`、`/v3/collective/proposals`。
+- 测试：`node test/test.mjs`（78/78 通过）。
 
 ## 侧边栏控制台（lib/client.js）
 - 左侧栏入口「自我意识觉醒」：总览 / 功能说明 / 对话流水 / 记忆管理 / 画像 / 决策账本 / 治理 / 设置与预算。
