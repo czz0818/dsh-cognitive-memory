@@ -25,7 +25,8 @@ import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autono
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
-import { createUnifiedMemoryService, createCognitiveMemoryAdapter } from '../lib/unified-memory.js';
+import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter } from '../lib/unified-memory.js';
+import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule } from '../lib/rules.js';
 
 function tempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogmem-'));
@@ -1738,6 +1739,116 @@ test('unified memory: dedupe across sources, mark conflicts, isolate timeouts', 
   assert.ok(res.errors.some((e) => e.source === 'hang' && e.error.includes('timeout')));
   assert.equal(res.totalBeforeDedupe, 3);
   assert.ok(res.count <= 2);
+});
+
+test('unified memory: memoir JSON read-only adapter', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memoir-'));
+  const file = path.join(dir, 'dsh-memoir.json');
+  try {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, projects: { 'c:/test/workspace': { path: 'C:/test/workspace', title: 'test', updatedAt: Date.now(), entries: [
+      { id: 'M-1', section: 'work', title: '统一记忆层设计', content: '设计了只读适配器与去重冲突处理', time: Date.now() - 1000, importance: 0.8, pinned: false, status: 'active', tags: ['design'] },
+      { id: 'M-2', section: 'lessons', title: '只读边界', content: '不绕过插件鉴权，不修改外部源', time: Date.now(), importance: 0.9, pinned: true, status: 'active', tags: ['privacy'] }
+    ] } } }));
+    const adapter = createMemoirAdapter({ path: file, projectKey: 'c:/test/workspace' });
+    assert.equal(adapter.readOnly, true);
+    assert.equal(typeof adapter.write, 'undefined');
+    const r = await adapter.search('只读', { limit: 10 });
+    assert.ok(r.items.length >= 1);
+    const it = r.items.find((x) => x.provenance.table === 'entries' && x.content.includes('不绕过'));
+    assert.ok(it);
+    assert.equal(it.source, 'memoir');
+    assert.equal(it.provenance.section, 'lessons');
+    const got = await adapter.get(it.id);
+    assert.equal(got.id, it.id);
+    const none = await adapter.search('只读', { kinds: ['fact'] });
+    assert.equal(none.items.length, 0);
+    const svc = createUnifiedMemoryService([adapter]);
+    const res = await svc.search('只读');
+    assert.ok(res.items.some((x) => x.source === 'memoir'));
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('cross-session recall: 20-case baseline', () => {
+  const doc = JSON.parse(fs.readFileSync(new URL('./cross-session-cases.json', import.meta.url), 'utf8'));
+  const cases = doc.cases || [];
+  assert.equal(cases.length, 20);
+  const failures = [];
+  let positiveTotal = 0, positiveHits = 0, privacyTotal = 0, privacyHits = 0;
+  for (const c of cases) {
+    const { s, dir } = tempStore();
+    try {
+      const ep = s.addEpisode({ sessionId: 'sessionA', summary: '跨会话写入测试' });
+      for (const op of (c.seed || [])) {
+        if (op.op === 'claim') s.addClaim({ subject: '用户', predicate: op.predicate, object: op.object, confidence: 0.85, sourceTrust: 0.85, correction: !!op.correction, visibility: op.visibility || 'private' }, ep);
+        else if (op.op === 'fact') { const fid = s.addFact({ content: op.content, sourceType: 'user', channel: 'main', visibility: op.visibility || 'private', sessionId: 'sessionA', eventSeq: 1 }); if (fid != null) { try { const frow = s.getFact(fid); if (frow) createSomaFromFact(s, frow); } catch {} } }
+        else if (op.op === 'commitment') s.addCommitment({ text: op.text, dueAt: Date.now() + (op.dueInMs || 86400000), priority: 0.9, channel: 'main', visibility: op.visibility || 'private' });
+      }
+      const r = retrieve(s, { query: c.query, channel: c.channel || 'main', accessScope: c.accessScope || 'private' });
+      const adopted = (r.adopted || []).map((x) => String(x && (x.text || x.summary || x.content) || '')).join(' ');
+      if (c.expectAbsent) {
+        privacyTotal++;
+        if (c.forbid.every((t) => !adopted.includes(t))) privacyHits++;
+        else failures.push({ id: c.id, type: 'privacy', adopted: adopted.slice(0, 180) });
+      } else {
+        positiveTotal++;
+        const ok = (c.expect || []).every((t) => adopted.includes(t)) && (!c.forbid || c.forbid.every((t) => !adopted.includes(t)));
+        if (ok) positiveHits++;
+        else failures.push({ id: c.id, query: c.query, adopted: adopted.slice(0, 180) });
+      }
+    } finally {
+      try { s.close(); } catch {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+  }
+  assert.deepEqual(failures, []);
+  assert.ok(positiveHits / positiveTotal >= 0.9, 'positive recall ' + positiveHits + '/' + positiveTotal);
+  assert.equal(privacyHits, privacyTotal);
+});
+
+test('retrieval: isolated fact without claim is adopted via PPR', () => {
+  const { s, dir } = tempStore();
+  try {
+    const fid = s.addFact({ content: '用户住在厦门', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 'sessionA', eventSeq: 1 });
+    const soma = createSomaFromFact(s, s.getFact(fid));
+    assert.ok(soma);
+    const r = retrieve(s, { query: '我住在哪里？', channel: 'main', accessScope: 'private' });
+    assert.ok((r.adopted || []).some((x) => x.kind === 'fact' && String(x.text).includes('厦门')), JSON.stringify(r.adopted));
+    const g = retrieve(s, { query: '我住在哪里？', channel: 'qq-group', accessScope: 'group' });
+    assert.ok(!(g.adopted || []).some((x) => String(x.text).includes('厦门')));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('rules: durable rule memory and action gate', () => {
+  const { s, dir } = tempStore();
+  try {
+    const rule = recordRule(s, { text: 'GitHub 推送前先本地 git commit 并请求用户确认', actions: ['github.push'], priority: 10 });
+    assert.ok(rule && rule.id);
+    assert.equal(listRules(s).length, 1);
+    const dup = recordRule(s, { text: 'github 推送前先本地 git commit 并请求用户确认', actions: ['github.push'] });
+    assert.equal(listRules(s).length, 1);
+    assert.equal(dup.id, rule.id);
+    assert.equal(matchingRules(s, 'github.push').length, 1);
+    assert.equal(matchingRules(s, 'read').length, 0);
+    let g = checkActionGate(s, 'github.push', { localCommit: false, userConfirmed: true });
+    assert.equal(g.allowed, false); assert.equal(g.reason, 'LOCAL_COMMIT_REQUIRED');
+    g = checkActionGate(s, 'github.push', { localCommit: true, userConfirmed: false });
+    assert.equal(g.allowed, false); assert.equal(g.reason, 'USER_CONFIRMATION_REQUIRED');
+    g = checkActionGate(s, 'github.push', { localCommit: true, userConfirmed: true });
+    assert.equal(g.allowed, true);
+    const block = rulesPromptBlock(s);
+    assert.ok(block.includes('github.push'));
+    assert.ok(block.includes('用户确认'));
+    assert.equal(deactivateRule(s, rule.id), true);
+    assert.equal(listRules(s).filter((x) => x.active).length, 0);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
 });
 
 

@@ -1,5 +1,9 @@
 # V3_PROGRESS
 
+- 2026-12-23 00:02：Batch 35 完成：1) 新增 lib/rules.js 规则记忆/行动门禁（rulesPromptBlock、github.push 需 localCommit+userConfirmed）；2) lib/core.js 修复孤立 fact 经 soma/PPR 采信（权限/失效/信任/支持度过滤）；3) 新增 2 个测试，全套 91/91 通过；按用户 23:58 授权（先本地 git commit，4 小时内可主动导入 GitHub）提交并推送。
+
+- 2026-12-22 23:58：Batch 33 完成：新增 memoir 只读 JSON 适配器（createMemoirAdapter）；新增 20 条跨会话召回测试集与测试 runner；全套测试 89/89 通过（跨会话正例 18/18，隐私隔离 2/2）；按用户规则仅本地提交，未推送 GitHub；发现孤立 fact（无 claim/evidence_link）不被 retrieve 采用的限制，后续优化。
+
 - 2026-12-22 23:55：Batch 32 P1 Step 1 完成：新增 lib/unified-memory.js（统一条目模型、只读 SQLite 适配器覆盖 claims/facts/commitments/notebook、createUnifiedMemoryService 去重/冲突/超时隔离/visibility 过滤）；新增 2 个测试，全套 87/87 通过；实时库只读冒烟通过（search 咖啡，未写入）。
 
 - 2026-12-22 23:45：Batch 31（按 V4 对齐计划恢复推进）：1) 锁定用户选择的上一版 A 版为 UI 基线；2) 插件脑图 BRAINMAP 增加真实数据悬停：节点显示胞体 #id、状态、强度、脑区与真实摘要，连线显示隧道端点、权重与类型，均来自 /projection/brainmap 实时数据；3) 新增 V4 统一记忆只读接入层设计稿（适配器接口、统一条目模型、查询/冲突/隐私、验收指标与实施顺序）；测试 85/85 通过。

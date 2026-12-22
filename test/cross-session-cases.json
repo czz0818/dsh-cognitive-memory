@@ -1,0 +1,305 @@
+{
+  "cases": [
+    {
+      "id": "pref-01",
+      "query": "我喜欢喝什么咖啡？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "咖啡"
+        }
+      ],
+      "expect": [
+        "咖啡"
+      ]
+    },
+    {
+      "id": "pref-02",
+      "query": "我喜欢吃什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "白饭"
+        }
+      ],
+      "expect": [
+        "白饭"
+      ]
+    },
+    {
+      "id": "pref-03",
+      "query": "我喜欢吃什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "火锅"
+        }
+      ],
+      "expect": [
+        "火锅"
+      ]
+    },
+    {
+      "id": "pref-04",
+      "query": "我讨厌吃什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "讨厌",
+          "object": "香菜"
+        }
+      ],
+      "expect": [
+        "香菜"
+      ]
+    },
+    {
+      "id": "pref-05",
+      "query": "我早上喝什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "习惯",
+          "object": "早上喝手冲咖啡"
+        }
+      ],
+      "expect": [
+        "手冲咖啡"
+      ]
+    },
+    {
+      "id": "fact-01",
+      "query": "我的职业是什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "职业",
+          "object": "软件工程师"
+        }
+      ],
+      "expect": [
+        "软件工程师"
+      ]
+    },
+    {
+      "id": "fact-02",
+      "query": "我的居住地是哪里？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "居住地",
+          "object": "厦门"
+        }
+      ],
+      "expect": [
+        "厦门"
+      ]
+    },
+    {
+      "id": "fact-03",
+      "query": "我的生日是什么时候？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "生日",
+          "object": "3 月 8 日"
+        }
+      ],
+      "expect": [
+        "3 月 8 日"
+      ]
+    },
+    {
+      "id": "fact-04",
+      "query": "我的宠物叫什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "宠物",
+          "object": "团子"
+        }
+      ],
+      "expect": [
+        "团子"
+      ]
+    },
+    {
+      "id": "fact-05",
+      "query": "我的起床时间是什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "起床时间",
+          "object": "7 点"
+        }
+      ],
+      "expect": [
+        "7 点"
+      ]
+    },
+    {
+      "id": "claim-01",
+      "query": "我的居住地是哪里？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "居住地",
+          "object": "厦门"
+        }
+      ],
+      "expect": [
+        "厦门"
+      ]
+    },
+    {
+      "id": "claim-02",
+      "query": "我在哪里工作？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "工作地",
+          "object": "上海"
+        }
+      ],
+      "expect": [
+        "上海"
+      ]
+    },
+    {
+      "id": "promise-01",
+      "query": "明天有什么提醒？",
+      "seed": [
+        {
+          "op": "commitment",
+          "text": "交季度报告"
+        }
+      ],
+      "expect": [
+        "交季度报告"
+      ]
+    },
+    {
+      "id": "promise-02",
+      "query": "明天有什么提醒？",
+      "seed": [
+        {
+          "op": "commitment",
+          "text": "给客户回电话"
+        }
+      ],
+      "expect": [
+        "给客户回电话"
+      ]
+    },
+    {
+      "id": "promise-03",
+      "query": "明天有什么提醒？",
+      "seed": [
+        {
+          "op": "commitment",
+          "text": "提交报销单"
+        }
+      ],
+      "expect": [
+        "提交报销单"
+      ]
+    },
+    {
+      "id": "promise-04",
+      "query": "明天有什么提醒？",
+      "seed": [
+        {
+          "op": "commitment",
+          "text": "预约牙医"
+        }
+      ],
+      "expect": [
+        "预约牙医"
+      ]
+    },
+    {
+      "id": "corr-01",
+      "query": "我喜欢吃什么？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "白饭"
+        },
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "面条",
+          "correction": true
+        }
+      ],
+      "expect": [
+        "面条"
+      ],
+      "forbid": [
+        "白饭"
+      ]
+    },
+    {
+      "id": "corr-02",
+      "query": "我的居住地是哪里？",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "居住地",
+          "object": "北京"
+        },
+        {
+          "op": "claim",
+          "predicate": "居住地",
+          "object": "厦门",
+          "correction": true
+        }
+      ],
+      "expect": [
+        "厦门"
+      ],
+      "forbid": [
+        "北京"
+      ]
+    },
+    {
+      "id": "privacy-01",
+      "query": "秘密项目代号是什么？",
+      "channel": "qq-group",
+      "accessScope": "group",
+      "seed": [
+        {
+          "op": "fact",
+          "content": "秘密项目代号是蓝鲸",
+          "visibility": "private"
+        }
+      ],
+      "expectAbsent": true,
+      "forbid": [
+        "蓝鲸"
+      ]
+    },
+    {
+      "id": "privacy-02",
+      "query": "我喜欢玩什么？",
+      "channel": "qq-group",
+      "accessScope": "group",
+      "seed": [
+        {
+          "op": "claim",
+          "predicate": "喜欢",
+          "object": "密室逃脱",
+          "visibility": "private"
+        }
+      ],
+      "expectAbsent": true,
+      "forbid": [
+        "密室逃脱"
+      ]
+    }
+  ]
+}
