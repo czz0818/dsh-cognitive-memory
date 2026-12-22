@@ -82,3 +82,38 @@ L0 SQLite/PPR/FSRS/侧抑制/RRF/状态积分（不耗大模型 Token）；L1 �
 3. 本地小模型先可选（规则+现有可选 LLM 先跑，Ollama 不阻塞 P0）。
 4. 多模态/本子/自主时间放 P2/P3。
 5. 现有插件增量升级，保留旧 API/数据，幂等迁移+自动备份，新功能开关可关。
+
+## 6. 开源优先优化计划（2026-12-22 增补，覆盖 13 模块与支撑能力）
+
+### 6.1 原则
+- 新造或优化任何能力前，先对齐能力目标、量化指标与验收条件。
+- 先到 GitHub 检索优质开源候选，按维护活跃度、许可证、依赖、DSH 适配、安全与真实效果筛选。
+- 能直接部署则部署；不适合整包引入的，借鉴特定算法/模块，记录来源、许可证与适配理由。
+- 追求“能用、用出效果、好用”；星标不等于效果，未达标不验收、不进入主线。
+- 每项试点必须有独立分支或功能开关、回滚方案、许可证记录和对照指标。
+- 全量调研与初筛结论见 workspace/V3_OPEN_SOURCE_FULL_AUDIT.html 与 V3_OPEN_SOURCE_FULL_AUDIT.md（只读元数据初筛，未做源码/安全/许可证全文审计）。
+
+### 6.2 全量覆盖（已造 + 待造）
+- 已纳入：M1 状态引擎；M2 双层记忆/FSRS/PPR/向量/嵌入/本子/资产；M3 写入门控与显著性；M4 触发/DMN/机会；M5 检索/状态调制/采信；M6 三角色/表达门控；M7 候选/Ticket/执行；M8 行为分身/纠偏；M9 睡眠/自主时间/学习；M10 遗忘生命周期；M11 多 AI 集体记忆；M12 审计安全护栏；M13 只读呈现/SSE/UI；以及模型分级、评估、备份同步。
+- 决策分类：
+  - A 可直接试点适配：ts-fsrs；sqlite-vec / sqlite-vector；transformers.js；react-force-graph / cytoscape.js（待验证 DSH 客户端打包）；zod / ajv；promptfoo（离线测试工具，不进运行时）。
+  - B 借鉴算法/局部模块：HippoRAG（PPR/图记忆）；Graphiti（时序图与失效）；generative_agents（记忆流/反思/规划）；supermemory（TS 记忆引擎，仅先只读评估）；Reflexion/Self-Refine（批评迭代）；d3（可视化参考）。
+  - C 保留自研：M1 状态引擎、M3 写入门控、M6 表达门控、M7 Ticket/权限、M9 睡眠/自主时间、M10 遗忘策略、M11 集体治理、M12 审计主体、备份同步、模型路由。
+  - D 暂不引入：AGPL 项目 basic-memory、honcho；重 Python 服务体系 mem0、graphiti（整包）、cognee、LightRAG、GraphRAG、Letta、litellm、langfuse；需服务化、许可与依赖评估后再定。
+
+### 6.3 新增优化试点任务（需在用户恢复并确认后执行）
+- OPT-1 真实 DSH 部署验收（阻塞最终交付，最先做）：按 DEPLOYMENT_ACCEPTANCE_CHECKLIST.md 执行并产出 DEPLOYMENT_ACCEPTANCE.md。
+- OPT-2 FSRS 适配对照（M2）：优先评估 open-spaced-repetition/ts-fsrs（TypeScript, MIT）；做适配层与现有 decayScore 对照；指标：回放召回、休眠判定一致性、稳定性、p95 耗时、旧测试零回归；开关 + 回滚。
+- OPT-3 本地向量与嵌入（M2/M5）：验证 sqlite-vec 或 sqlite-vector 在 Windows/Node24 的加载与写入；验证 transformers.js 的 embedding 质量；指标：加载成功率、召回@k、假阳性/污染、延迟、内存、索引体积、离线可用性；不达标继续使用现有本地 hash 向量并记录原因。
+- OPT-4 UI 图库小试（M13）：对比 react-force-graph、cytoscape.js 与现有自研 SVG；指标：帧率、打包体积、DSH 客户端兼容、LOD 切换与交互；仅在副本/实验 bundle 验证，不直接替换。
+- OPT-5 PPR/图记忆算法借鉴（M2/M5/M10）：以 HippoRAG 的 PPR/图检索设计做对照测试，参考 Graphiti 的时序图与失效设计；指标：路径质量、候选命中、侧抑制效果、延迟、PPR 结果一致性。
+- OPT-6 反思与批评迭代借鉴（M4/M6/M9）：参考 generative_agents 的反思/规划与 Reflexion/Self-Refine 的批评迭代；指标：候选质量、误提醒率、反思摘要质量、成本。
+- OPT-7 评估/红队工具（支撑/M12）：参考 promptfoo（TS, MIT）与 inspect_ai（Python, MIT）；可先只读评估其离线测试流程，不作为运行时依赖；指标：可重复评测、污染/红队覆盖、报告可读性。
+- OPT-8 输入校验（M12）：评估 zod 或 ajv 对设置/API/数据导入的 schema 校验；指标：非法输入拒绝率、错误可读性、依赖体积。
+
+### 6.4 试点验收硬门槛（建议值，执行前再与用户对齐确认）
+- 现有 82 项测试保持全绿；新增测试覆盖失败/边界/开关关闭回退。
+- 功能开关关闭时行为与当前版本一致；回滚演练通过。
+- 记录开源项目名称、版本/commit、许可证、来源；MIT/Apache-2.0 保留版权与许可声明；AGPL/NOASSERTION 项目必须先做合规确认。
+- 量化目标（建议）：FSRS 召回不低于基线且休眠判定更合理、p95 延迟不超过基线+20%；向量/嵌入召回@5 提升≥5% 或延迟/内存明显改善；UI 图库在 40+ 节点下无明显卡顿且打包体积可接受；任一指标不达标即不进入主线并写明结论。
+- 每次试点完成：更新 V3_PROGRESS.md、V3_REFLECTION.md、对比报告与测试记录，并按“已写盘/单测通过/已加载运行/实机验收”分别汇报。

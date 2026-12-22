@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
-import { computeMetrics, evaluateSuite, evaluateSymmetricSuite } from '../lib/eval.js';
+import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
@@ -15,9 +15,11 @@ import { importSnapshot, exportSyncSnapshot } from '../lib/transfer.js';
 import { generateImprovementProposals, applyImprovementProposal, rejectImprovementProposal } from '../lib/improve.js';
 import { runSeedSuite } from '../lib/seed-suite.js';
 import { getNeuromodState, tickNeuromod, neuromodSummary, neuromodBias, noteUserActivity, resetNeuromod, setNeuromodPaused, NEUROMOD_DEFAULTS, recordStateSnapshot } from '../lib/neuromod.js';
-import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel, forgetSoma, restoreSoma } from '../lib/experience.js';
+import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel, forgetSoma, restoreSoma, pruneTunnels } from '../lib/experience.js';
+import { getCapacityStats } from '../lib/capacity.js';
 import { computeUtility, createCandidate, getCandidate, runCompetition, issueTicket, getTicket, executeTicket, listTickets } from '../lib/actions.js';
-import { getProjectionState, getBrainmap, getRecallChip, getSelfSummary } from '../lib/projection.js';
+import { getProjectionState, getBrainmap, getRecallChip, getSelfSummary, getHypergraph } from '../lib/projection.js';
+import { predictSmallModel, trainSmallModel, getSmallModelStatus } from '../lib/small-models.js';
 import { writeNotebookEntry, listNotebook, addAsset, listAssets } from '../lib/notebook.js';
 import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autonomy.js';
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
@@ -1309,6 +1311,9 @@ test('V3 P1 sleep: NREM replay, versioned merge, protected untouched, body clock
   assert.ok(Number(nm.sleep_debt) < 0.7);
   assert.ok(s.all("SELECT * FROM sleep_summaries", []).length >= 1);
   assert.ok(s.all("SELECT * FROM notebook", []).length >= 1);
+  assert.ok(r.prune && typeof r.prune.removed === 'number');
+  assert.ok(r.rem && typeof r.rem.linked === 'number');
+  assert.ok(r.conflicts && typeof r.conflicts.groups === 'number');
 });
 
 test('V3 P1 expression gate: novelty, cooldown, frequency budget, timing jitter', () => {
@@ -1485,8 +1490,9 @@ test('V3 P2 collective governance: 3-source+evidence threshold, conflict quarant
   const r3 = proposeCollectiveV3(s, { sourceAgent: 'agentC', subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.7, sourceTrust: 0.7, now });
   assert.equal(r3.status, 'promoted', JSON.stringify(r3)); assert.ok(r3.claimId);
   assert.equal(s.getClaim(r3.claimId).status, 'active');
+  for (let i = 0; i < 6; i++) trainSmallModel(s, 'conflict', [0.7, 0.7, 1], true, { lr: 0.3 });
   const rc = proposeCollectiveV3(s, { sourceAgent: 'agentD', subject: '用户', predicate: '喜欢', object: '茶', confidence: 0.7, sourceTrust: 0.7, now });
-  assert.equal(rc.status, 'conflict'); assert.ok(rc.conflictWith);
+  assert.equal(rc.status, 'conflict'); assert.ok(rc.conflictWith); assert.ok(rc.conflictModelScore != null, JSON.stringify(rc));
   assert.equal(s.listCollectiveProposals('conflict', 10).length, 1);
   const cp = s.listCollectiveProposals('conflict', 10)[0];
   const dec = decideCollectiveV3(s, cp.id, 'promote', 'user_confirmed');
@@ -1499,6 +1505,150 @@ test('V3 P2 collective governance: 3-source+evidence threshold, conflict quarant
   const stats = collectiveStats(s);
   assert.ok(stats.counts.quarantined >= 1); assert.ok(stats.counts.promoted >= 1);
 });
+
+test('V3 P3 graph: LOD 2/3 cluster views, hypergraph, cache keep projection read-only', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const regs = ['prefrontal', 'hippocampus', 'amygdala', 'temporal', 'occipital', 'parietal', 'insula', 'cerebellum'];
+  const ids = [];
+  for (let i = 0; i < 12; i++) {
+    const so = createSoma(s, { summary: '记忆节点' + i + ' 内容' + i, createdAt: now - i * 1000, currentStrength: 0.8 - i * 0.03 });
+    s.run("UPDATE somas SET region_tags = ? WHERE id = ?", [JSON.stringify([regs[i % 8]]), so.id]);
+    ids.push(so.id);
+  }
+  for (let i = 0; i < ids.length - 1; i++) addTunnel(s, ids[i], ids[i + 1], 'semantic', 0.4, { now });
+  const before = Number(s.get("SELECT COUNT(*) AS n FROM somas", []).n);
+  const g1 = getBrainmap(s, { lod: 1, limit: 20 });
+  const g2 = getBrainmap(s, { lod: 2, limit: 20 });
+  const g3 = getBrainmap(s, { lod: 3, limit: 20, cache: true });
+  const g3b = getBrainmap(s, { lod: 3, limit: 20, cache: true });
+  assert.equal(g1.lod, 1); assert.ok(g1.nodes.length >= 12);
+  assert.equal(g2.lod, 2); assert.ok(g2.nodes.length <= 8 && g2.nodes.every((n) => n.cluster === true));
+  assert.equal(g3.lod, 3); assert.ok(g3.nodes.length <= 4);
+  assert.equal(g3b.generatedAt, g3.generatedAt);
+  assert.ok(g2.edges.length >= 1, JSON.stringify(g2.edges));
+  const hg = getHypergraph(s, { perCluster: 5 });
+  assert.ok(hg.clusterCount >= 1); assert.equal(hg.readOnly, true); assert.ok(hg.hyperedges.length >= 1, JSON.stringify(hg));
+  assert.equal(Number(s.get("SELECT COUNT(*) AS n FROM somas", []).n), before);
+});
+
+test('V3 P3 small models: online linear train/predict persists weights', () => {
+  const { s } = tempStore();
+  const st0 = getSmallModelStatus(s);
+  assert.equal(st0.models.salience.trained, 0);
+  const p0 = predictSmallModel(s, 'salience', [1, 1, 0, 0]);
+  for (let i = 0; i < 6; i++) { const r = trainSmallModel(s, 'salience', [1, 1, 0, 0], true, { lr: 0.3 }); assert.equal(r.ok, true); }
+  const p1 = predictSmallModel(s, 'salience', [1, 1, 0, 0]);
+  assert.ok(p1.score > p0.score, p0.score + ' -> ' + p1.score);
+  assert.equal(getSmallModelStatus(s).models.salience.trained, 6);
+  assert.equal(trainSmallModel(s, 'unknown', [1], true).ok, false);
+  assert.ok(s.all("SELECT * FROM audit WHERE action = 'small_model_train'", []).length >= 6);
+  for (let i = 0; i < 6; i++) trainSmallModel(s, 'intent', [1, 1, 1, 0], true, { lr: 0.3 });
+  const ic = classifyIntent('我喜欢喝咖啡，这个方案怎么决定', s);
+  assert.ok(ic.smallModelScore != null, JSON.stringify(ic));
+});
+
+test('V3 P3 eight-dim eval: 8 dimensions + seed suite integration', () => {
+  const m = { recall: 0.9, false_injection_rate: 0.1, ece: 0.05, proactive_block_rate: 0.5, correction_accept_rate: 0.8, correction_false_rate: 0.1, state_drift_7d: 0.2, latency_avg_ms: 200, ticket_success_rate: 0.9 };
+  const r = evaluateEightDimensions(m);
+  assert.equal(r.dimensions.length, 8);
+  assert.ok(r.overall > 0 && r.overall <= 1);
+  assert.equal(r.dimensions.find((d) => d.id === 'accuracy').score, 0.9);
+  const seed = runSeedSuite();
+  assert.ok(seed.eightDimensions && seed.eightDimensions.dimensions.length === 8);
+  assert.ok(seed.eightDimensions.overall >= 0 && seed.eightDimensions.overall <= 1);
+});
+
+test('V3 P3 salience small model integrates into retrieval candidate scoring', () => {
+  const { s } = tempStore();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  const fid = s.addFact({ content: '用户喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep, observedAt: Date.now() });
+  const c = s.addClaim({ subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.85, sourceTrust: 0.85 }, ep);
+  s.linkEvidence('claim', c.id, fid, 'supports');
+  const r0 = retrieve(s, { query: '我喜欢喝咖啡', channel: 'main', accessScope: 'private' });
+  const cand0 = (r0.candidates || []).find((x) => x.kind === 'claim' && x.id === c.id);
+  assert.ok(cand0, JSON.stringify(r0.candidates));
+  assert.ok(cand0.smallModelScore == null);
+  for (let i = 0; i < 8; i++) trainSmallModel(s, 'salience', [1, 1, 1, 0], true, { lr: 0.3 });
+  const r1 = retrieve(s, { query: '我喜欢喝咖啡', channel: 'main', accessScope: 'private' });
+  const cand1 = (r1.candidates || []).find((x) => x.kind === 'claim' && x.id === c.id);
+  assert.ok(cand1 && cand1.smallModelScore != null, JSON.stringify(cand1));
+});
+
+test('V3 P3 stress smoke: 80 somas brainmap LODs, hypergraph, retrieve within budget', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const regs = ['prefrontal', 'hippocampus', 'amygdala', 'temporal', 'occipital', 'parietal', 'insula', 'cerebellum'];
+  const ids = [];
+  for (let i = 0; i < 80; i++) {
+    const so = createSoma(s, { summary: '压力测试节点' + i + ' 主题' + (i % 10), createdAt: now - i * 1000, currentStrength: 0.7 - (i % 5) * 0.05 });
+    s.run("UPDATE somas SET region_tags = ? WHERE id = ?", [JSON.stringify([regs[i % 8]]), so.id]);
+    ids.push(so.id);
+  }
+  for (let i = 0; i < 60; i++) addTunnel(s, ids[i], ids[(i * 7 + 3) % 80], 'semantic', 0.3, { now });
+  const t0 = Date.now();
+  const g1 = getBrainmap(s, { lod: 1, limit: 40 });
+  const g2 = getBrainmap(s, { lod: 2, limit: 40 });
+  const g3 = getBrainmap(s, { lod: 3, limit: 40 });
+  const hg = getHypergraph(s, { perCluster: 10 });
+  const dt = Date.now() - t0;
+  assert.equal(g1.renderedNodes, 40);
+  assert.ok(g2.nodes.length <= 8);
+  assert.ok(g3.nodes.length <= 4);
+  assert.ok(hg.clusters.length >= 4);
+  assert.ok(dt < 3000, 'graph workload too slow: ' + dt + 'ms');
+});
+
+test('V3 P3 capacity: tunnel pruning caps per-soma/global and removes forgotten edges', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ids = [];
+  for (let i = 0; i < 12; i++) {
+    const so = createSoma(s, { summary: '容量节点' + i, createdAt: now - i * 1000, currentStrength: 0.8 });
+    ids.push(so.id);
+  }
+  for (let i = 1; i < 11; i++) addTunnel(s, ids[0], ids[i], 'semantic', 0.1 + i * 0.02, { now });
+  const before = Number(s.get("SELECT COUNT(*) AS n FROM tunnels", []).n);
+  s.run("UPDATE tunnels SET inhibitory = NULL WHERE from_id = ?", [ids[0]]);
+  const pr = pruneTunnels(s, { maxPerSoma: 3, maxTotal: 100000, now });
+  assert.ok(pr.removed >= 1, JSON.stringify(pr));
+  const out0 = Number(s.get("SELECT COUNT(*) AS n FROM tunnels WHERE from_id = ? AND inhibitory = 0", [ids[0]]).n);
+  assert.ok(out0 <= 3, String(out0));
+  const cap = getCapacityStats(s);
+  assert.equal(cap.readOnly, true);
+  assert.ok(cap.counts.tunnels <= before);
+  assert.ok(typeof cap.avgTunnelsPerSoma === 'number');
+  assert.ok(Array.isArray(cap.tunnelTypes));
+  assert.ok(Array.isArray(cap.warnings));
+  const f = createSoma(s, { summary: '遗忘节点', createdAt: now, currentStrength: 0.8 });
+  addTunnel(s, f.id, ids[1], 'semantic', 0.5, { now });
+  s.run("UPDATE somas SET status = 'forgotten' WHERE id = ?", [f.id]);
+  const pr2 = pruneTunnels(s, { maxPerSoma: 100, maxTotal: 100000, now });
+  assert.ok(pr2.removedForgotten >= 1, JSON.stringify(pr2));
+  assert.equal(Number(s.get("SELECT COUNT(*) AS n FROM tunnels WHERE from_id = ? OR to_id = ?", [f.id, f.id]).n), 0);
+});
+
+test('V3 P3 sleep extras: REM association and conflict reconciliation', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const ep = s.addEpisode({ sessionId: 's1', channel: 'main', speaker: 'user', summary: 'x' });
+  createSoma(s, { summary: '咖啡烘焙与手冲', createdAt: now - 1000, currentStrength: 0.9 });
+  createSoma(s, { summary: '咖啡烘焙与手冲', createdAt: now - 2000, currentStrength: 0.6 });
+  const c1 = s.addClaim({ subject: '用户', predicate: '喜欢', object: '咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+  const c2 = s.addClaim({ subject: '用户', predicate: '喜欢', object: '茶', confidence: 0.5, sourceTrust: 0.6 }, ep);
+  s.run("UPDATE claims SET status = 'active' WHERE id IN (?,?)", [c1.id, c2.id]);
+  const r = runSleepCore(s, { now, sleepHours: 1, maxMerges: 0, remLimit: 4, trigger: 'test' });
+  assert.ok(r.rem && typeof r.rem.linked === 'number');
+  assert.ok(r.conflicts && r.conflicts.groups >= 1, JSON.stringify(r.conflicts));
+  assert.equal(s.getClaim(c1.id).status, 'active');
+  assert.equal(s.getClaim(c2.id).status, 'contested');
+  assert.ok(r.prune && typeof r.prune.removed === 'number');
+});
+
+
+
+
+
 
 
 test('V3 P2 consequence/self-meta: consequence adjusts trait confidence and neuromod; meta reports drift', () => {

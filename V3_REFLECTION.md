@@ -1,13 +1,27 @@
 # V3_REFLECTION
 
-## Batch 1-12（摘要）
-- Batch 1-9：Phase 0、v3 迁移/neuromod、experience/PPR、actions/ticket、projection/SSE/UI v0、DMN/睡眠、expressionGate/评估、脑图 UI、迁移演练、P1 GitHub de0a10c。
-- Batch 10：遗忘生命周期/墓碑恢复/纠偏分级。
-- Batch 11：本子/多模态资产/自我摘要。
-- Batch 12：自主时间/后果学习/自我元记忆；测试 77/77。
+- 2026-12-22 21:30：用户反馈旧侧边栏山寨/不高大上；用 UI 设计技能重做主题（深海墨黑 + 香槟金 + 静默玻璃，弱化霓虹与动画），并输出可点验验收指南与数字人目标必要性评估；测试 85/85 通过；提醒：客户端改动需重启 DSH 并刷新页面才可见。
 
-## Batch 13（P2 多 AI 集体记忆治理）
-- 完成：lib/collective.js（proposeCollectiveV3 自动晋升门槛从 2 来源提高到 ≥3 独立来源 + ≥1 原始证据 + 平均 source_trust≥0.5；低声誉/拒绝≥2 来源进 quarantined；跨 AI 冲突进 conflict 候诊；用户 promote/reject 走 decideCollectiveV3；collectiveStats）；API 路由 /v3/collective/*。
-- 验证：agentA(带 fact 证据)+agentB 均 pending、agentC 后 promoted 且 claim active；agentD 不同对象进 conflict；agentBad 两次拒绝后 quarantined；用户 promote conflict 成功；测试 78/78。
-- 注意：旧 store.proposeCollective 保持 v2 两来源逻辑供兼容/旧测试，新 v3 API 走 collective.js 高门槛；未改旧接口行为。实时 DSH 尚未重启，最终交付未完成。
-- 下一步：上传 P2 里程碑源码到 GitHub（授权窗口内），继续 P3；醒来后重启 DSH 验收。
+- 2026-12-22 21:12：DSH 睡眠周期自动剪枝两次，tunnels 120,649→14,461，剪枝后所有只读 p95 指标达标（retrieve 203.9ms、projection 2.9ms、brainmap lod2 17.4ms、hypergraph 6.5ms）；核心迁移/索引/剪枝/性能已通过，剩余用户浏览器实点/API/SSE、实时 8 维完整反馈、回滚演练、GitHub 重新登录后上传。
+
+- 2026-12-22 19:56：用户重启后确认新代码已加载（索引存在、性能大幅改善）；发现 pruneTunnels 不可从沙箱写实时库，且原先按从 id 选择/过滤 NULL 的问题已修复+错误上报；实时 tunnels 120,649 未变，待睡眠周期/认证 API 剪枝；API 未认证 401 仍待浏览器验收。
+
+- 2026-12-22 Batch 25：实时库只读 8 维测得 stability=0.7477、efficiency=0.92535，overall=0.837 仅 2/8 实测；state_drift_7d=0.2523 略高，需要关注；其余维度缺业务反馈与数据，不编造默认分。
+
+- 2026-12-22 Batch 24：补齐前端 V3 本子/资产/睡眠只读页签，调用既有只读 API；静态路由检查与 85 项测试通过；仍等用户重启 DSH 加载全部新代码后再做浏览器实点。
+
+- 2026-12-22 Batch 23：profile 定位 retrieve 477ms 单次样本中 store.all 占 194.5ms；发现 pprRecall 用 ORDER BY id LIMIT 12000 只取旧边且忽略权重排序，已改为 ORDER BY weight DESC, id DESC LIMIT ?（配合新 idx_tunnels_weight）；测试 85/85 通过；实时库仍旧代码，等重启后复测。
+
+- 2026-12-22 Batch 22 反思：8 维评估原先把缺失数据填成默认 0.7–0.8，导致 overall 0.819 虚高；改为缺失=null、overall 仅按实测维度计算，seed 变为 2/8 实测、overall 1.0，更诚实但需要实时认证后补齐其余 6 维。
+
+- 2026-12-22 Batch 21：为图查询/审计/睡眠查询补索引并给 brainmap API 加缓存；已确认测试 85/85 通过（PIPESTATUS=0）；实时 DSH 尚未加载，实时 tunnels 100,705，等重启后再测 p95。
+
+- 2026-12-22 19:16 性能快照：实时库未加载剪枝代码，tunnels 10 万条时 retrieve p95 1.54s、图查询 p95 0.84–0.88s，超建议预算；需加载 Batch 17-19 后剪枝复测，另考虑限制 PPR 扫描范围/缓存。
+
+## Batch 1-18（摘要）
+- 本地 v3 功能/测试至 Batch 18（测试 84/84）；实时 DSH 已加载早期 v3（11:08）；验收第一轮与第一批容量修复记录在 DEPLOYMENT_ACCEPTANCE.md。
+
+## Batch 19（睡眠 REM/冲突调和 + 自测/回滚报告）
+- 完成：sleep.js 新增 remAssociate（最多 8 个活跃种子，PPR topM=3，新建弱语义隧道并双向添加，数量上限默认 8）与 reconcileConflicts（按 subject|predicate 分组，多 object 冲突时保留 floor_protected/高置信/新 id 项，其余 active 标 contested，floor_protected 不被改；写 audit sleep_conflict_scan）；runSleepCore 集成 rem/conflicts 并写入睡眠摘要；测试 85/85 通过；新增 SELF_TEST_REPORT.md、V3_ROLLBACK_DRILL.md。
+- 数据复查：实时 DSH 尚未重启加载新代码，tunnels 已增长到 98,625，prune audit=0；需尽快重启加载 Batch 17-19，让 sleep 自动剪枝并验证 /v3/capacity。备份完整性 ok 且不含 v3 表，可用于人工回滚；整库回滚尚未在运行环境执行。
+- 下一步：等待用户重启 DSH 后验证容量/剪枝/页面/API/SSE/实时 8 维；真实副本 p95 性能测试；用户最终确认。

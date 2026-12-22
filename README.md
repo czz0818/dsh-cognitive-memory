@@ -125,7 +125,19 @@
 - **V3 P2 进展（Batch 11）**：新增本子 `lib/notebook.js`、多模态资产登记（复用 `multimodal_assets`）、自我摘要 `getSelfSummary`（身份锚点/ traits / 八脑区发育 / 睡眠摘要 / 本子 / 资产 / 承诺 / 决策）；睡眠自动写本子；API `/v3/notebook`、`/v3/assets`、`/projection/self`、`/v3/self/summary`；投影面板展示本子与资产芯片。
 - **V3 P2 进展（Batch 12）**：新增 `lib/autonomy.js`——自主时间（wander/notebook/sandbox/draw/learn，默认关闭 `v3SelfTimeEnabled`）、后果学习（`recordConsequence` 写库+调整 trait 置信度+状态更新）、自我元记忆（`getSelfMetaMemory` 漂移/警报/计数）；新增 API `/v3/self-time/run`、`/v3/self-time/log`、`/v3/self/meta`、`/v3/consequence`。
 - **V3 P2 进展（Batch 13）**：新增多 AI 集体记忆治理 `lib/collective.js`（3 来源 + 原始证据 + 平均信任门槛、低声誉隔离、跨 AI 冲突候诊、用户确认晋升）；新增 API `/v3/collective/propose`、`/v3/collective/decision`、`/v3/collective/stats`、`/v3/collective/proposals`。
-- 测试：`node test/test.mjs`（78/78 通过）。
+- **V3 P3 进展（Batch 14）**：脑图支持 LOD2 区域簇/LOD3 宏观簇聚合与可选缓存、新增超图功能簇 `getHypergraph`；新增在线小模型 `lib/small-models.js`（显著性/意图/冲突训练与预测）；评估新增 8 维评分 `evaluateEightDimensions`；API `/projection/hypergraph`、`/v3/eval/eight`、`/v3/models/status|train|predict`。
+- **V3 P3 进展（Batch 15）**：显著性小模型在 `trained>0` 时接入检索候选评分；新增 V3 洞察面板（自我元记忆/计数/小模型/超图/8 维评估按钮与维度条）；设置白名单补充 v3 开关；清理 seed-suite 重复评估调用。
+- 开源优先优化计划（OPT-1..OPT-8）已写入 `V3_EXECUTION_PLAN.md` 第 6 节；全量对比见工作区 `V3_OPEN_SOURCE_FULL_AUDIT.html`。
+- **V3 部署验收第一轮（Batch 16）**：实时 DSH 已加载 v3（schema_v3 写入于 2026-12-22 11:08 +08；14 张 v3 表齐全，somas 1636 / tunnels 90469 / sleep_summaries 100 / notebook 25）；80 胞体压力冒烟通过，测试 83/83；验收报告见 `DEPLOYMENT_ACCEPTANCE.md`，待完成浏览器登录态 API/SSE/UI 实点、回滚演练与隧道容量优化。
+- **V3 容量治理（Batch 17）**：新增 `lib/capacity.js`（容量统计/警告）与 `pruneTunnels`（清除 forgotten 边、每胞体默认≤16、全局默认≤40000）；睡眠整合自动剪枝；API `GET /v3/capacity`、`POST /v3/tunnels/prune`；测试 84/84。
+- **V3 小模型与评估（Batch 18）**：intent 小模型接入 `classifyIntent(query, store)`，冲突决策附 `conflictModelScore`；V3 洞察面板增加容量显示（`/v3/capacity`）；8 维种子基线报告 `V3_FINAL_8DIM_REPORT.md`（缺失指标=null；seed 仅 2/8 实测，overall 1.0，其余待实时复测）；pre-v3 备份 integrity_check=ok。
+- **V3 睡眠补全（Batch 19）**：新增 REM 联想（`remAssociate`）与冲突调和（`reconcileConflicts`）；自测报告 `SELF_TEST_REPORT.md` 与回滚报告 `V3_ROLLBACK_DRILL.md`。\n- **V3 性能基准（Batch 20）**：新增实时库只读基准报告 `V3_PERF_REPORT.md`（未剪枝 10 万隧道下 retrieve p95 约 1.54s、图查询 p95 约 0.84–0.88s；需加载剪枝代码后复测）。
+- **V3 性能优化（Batch 21）**：迁移新增 tunnels/somas/sleep/audit 查询索引；`/projection/brainmap` API 默认启用 1.5s 缓存；实时库待重启加载后复测 p95。
+- **V3 性能（Batch 23）**：pprRecall 隧道扫描改为按 weight DESC、id DESC 取边（配合新索引），保证高权重边优先参与 PPR；只读剖析 retrieve 在实时库单次约 475ms（`all` 调用占 194.5ms），待新代码加载后复测。
+- **V3 呈现（Batch 24）**：新增「本子与资产」只读页签，展示本子记录、多模态资产与睡眠摘要（/v3/notebook、/v3/assets、/v3/sleep/summaries）。
+- **V3 部署验收更新（2026-12-22 21:12）**：自动剪枝后 tunnels 120,649→14,461；剪枝后只读 p95：retrieve 203.9ms、projection 2.9ms、brainmap lod2 17.4ms、hypergraph 6.5ms；实时只读 8 维 overall 0.838（2/8 实测）。
+- **V3 UI 重设计（Batch 27）**：深炭黑 + 香槟金 + 静默玻璃主题，重新设计侧边栏、顶栏、卡片、按钮、输入与图表；新增 `V3_ACCEPTANCE_GUIDE.md` 功能验收指南与 `V3_DIGITAL_TWIN_ASSESSMENT.md` 数字人必要性评估。
+- 测试：`node test/test.mjs`（85/85 通过）。
 
 ## 侧边栏控制台（lib/client.js）
 - 左侧栏入口「自我意识觉醒」：总览 / 功能说明 / 对话流水 / 记忆管理 / 画像 / 决策账本 / 治理 / 设置与预算。

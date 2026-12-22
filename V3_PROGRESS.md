@@ -1,15 +1,34 @@
 # V3_PROGRESS
 
-- 当前阶段：P0/P1 代码与测试完成（GitHub P1 里程碑 de0a10c）；P2 代码/测试基本完成（Batch 10-13）；P3 待做；真实 DSH 部署验收待用户重启
-- 基线：dsh-cognitive-memory v2.x；测试 78/78 通过
-- 实时数据库备份：workspace/v3-backups/cognitive-memory-pre-v3-2026-12-21T15-16-32-762Z.db（integrity_check ok）
-- 运行态：实时 DSH 仍是旧版（v3 表不存在、schema_v3=null），尚未重启加载 v3
-- GitHub：main 为 de0a10c（P1 里程碑）；Batch 10-13 将按 7h 授权窗口上传 P2 里程碑（main/public，仅源码/测试/文档，不含 DB/备份/密钥/Token；commit message 标注 live DSH acceptance pending）
-- Git：分支 v3；Batch 12 58f5ffb；Batch 13 提交见下
-- 已完成批次：
-  - Batch 1-9：Phase 0、v3 迁移/neuromod、experience/PPR、actions/ticket、projection/SSE/UI v0、DMN/睡眠、expressionGate/评估、脑图 UI、迁移演练。
-  - Batch 10：遗忘生命周期/墓碑恢复/纠偏分级。
-  - Batch 11：notebook/多模态资产/自我摘要。
-  - Batch 12：自主时间/后果学习/自我元记忆。
-  - Batch 13（P2）：新增 lib/collective.js——proposeCollectiveV3（3 个独立来源 + ≥1 原始证据 + 平均 source_trust≥0.5 才自动晋升；低声誉来源进 quarantined；跨 AI 冲突进入 conflict 候诊）、decideCollectiveV3（用户确认晋升/拒绝）、collectiveStats；API POST /v3/collective/propose|decision、GET /v3/collective/stats|proposals；测试 78/78。
-- 下一步：P3（LOD/缓存/聚类/超边规模化、学习型显著性/意图/冲突小模型、完整 8 维评估/压力测试）；用户醒来后重启 DSH 做真实部署验收（最终交付前提）。
+- 2026-12-22 21:30：Batch 27 完成 UI 重设计（深炭黑 + 香槟金 + 静默玻璃主题，重写侧边栏/顶栏/卡片/按钮/输入/图表样式，响应式）；新增 V3_ACCEPTANCE_GUIDE.md 与 V3_DIGITAL_TWIN_ASSESSMENT.md 及对应可视化页；测试 85/85 通过；新 UI 与指南需重启 DSH/刷新页面后由用户实点验收。
+
+- 2026-12-22 21:12 自动剪枝成功：DSH 睡眠周期执行 pruneAudit 2 次（最近一次 after=13202，removedForgotten=553，trimmedPerSoma=1358；前一次 removedForgotten=85538，trimmedPerSoma=24337）；实时库 tunnels 从 120,649 降到 14,461（somas 2,436：active 776/dormant 114/forgotten 1,546；floor_protected 36）；剪枝后只读 p95：retrieve 203.9ms、projection 2.9ms、brainmap 8.0/17.4ms、hypergraph 6.5ms、somaStats 0.3ms（writeAttempts=0）；性能达标。实时只读 8 维：overall 0.838（2/8 实测：stability 0.7624、efficiency 0.9131；state_drift_7d 0.2376）。
+
+- 2026-12-22 19:56 重启后验收更新：schema_v3 migratedAt=1797940358639（2026-12-22T11:52:38.639Z）；5 个性能索引已创建；索引生效后只读基准大幅改善：retrieve avg 160.8ms / p95 184.8ms，projection state p95 5.4ms，brainmap lod1 p95 5.2ms / lod2 p95 13.0ms，hypergraph p95 12.2ms，somaStats p95 4.7ms（writeAttempts=0）。实时库 tunnels 仍 120,649、pruneAudit=0；从沙箱执行 prune 维护脚本因实时库只读（attempt to write a readonly database）未能清理，需等 DSH 睡眠周期或通过已认证 API 触发；pruneTunnels 已加入错误上报并修复 NULL inhibitory 过滤（测试 85/85）。API 未认证仍 401，待用户浏览器实点/SSE/实时 8 维。
+
+- 2026-12-22 19:44：实时库只读 8 维快照（writeAttempts=0）：overall 0.837 但仅 2/8 实测（stability 0.7477，state_drift_7d=0.2523 略超警报；efficiency 0.92535，latency 149.3ms）；其余 6 维 null（feedback/correction_log/calibration_log/tickets/proactive 审计数据缺失）。
+
+- 2026-12-22 19:40：Batch 24 新增前端「本子与资产」只读页签（/v3/notebook、/v3/assets、/v3/sleep/summaries），展示本子、多模态资产与睡眠摘要；测试 85/85 通过；实时库仍是旧代码（未重启），Batch 17-24 待加载。
+
+- 2026-12-22 19:31：实时库只读复查 tunnels 105,769、indexes=[]、pruneAudit=0（Batch 17-23 未加载）。Batch 23：只读剖析 retrieve 单次 475.1ms（all 19 次 194.5ms 为大头）；优化 pprRecall 隧道查询从 ORDER BY id 改为 ORDER BY weight DESC, id DESC LIMIT ?（配合 idx_tunnels_weight）；测试 85/85 通过。
+
+- 2026-12-22 19:26：修正 8 维评估缺失指标语义（缺失=null，不填默认分；overall 仅统计实测维度）；seed 重算为 measuredCount 2/8、overall 1.0（仅 accuracy/anti_false 实测），其余 6 维待认证后实时复测；V3_FINAL_8DIM_REPORT.md 已更新。
+
+- 2026-12-22 19:21：实时库只读复查 tunnels 100,705、prune audit 0（Batch 17-19 仍未加载）。Batch 21 新增迁移索引（tunnels weight/inhibitory weight、somas status+strength、sleep period_end、audit action+ts）并让 `/projection/brainmap` 使用 1.5s 缓存；测试 85/85 通过；待重启加载并复跑性能基准。
+
+- 2026-12-22 19:16：完成优化前实时库只读性能基准（V3_PERF_REPORT.md）：tunnels 100,347/somas 1,881 下 retrieve p95 1539.9ms、brainmap lod2 p95 879.6ms、hypergraph p95 842.6ms、projection p95 46ms；确认隧道膨胀是主要性能风险，待重启加载 Batch 17 剪枝后复测。
+
+- 当前阶段：实时 DSH 已加载上一版 v3（迁移 2026-12-22 11:08 +08）；Batch 17-19 新代码待重启加载；最终交付未完成
+- 测试：85/85 通过（新增 REM 联想/冲突调和测试）；自测报告 SELF_TEST_REPORT.md、回滚报告 V3_ROLLBACK_DRILL.md
+- 实时数据库：~/.dsh/storages/cognitive-memory/memory.db，约 17.3 MiB；最近一次只读查出 tunnels 98625、somas active547/dormant878/forgotten414、sleep_summaries 116、notebook 29；prune audit 为 0（新代码尚未加载）
+- 备份校验：pre-v3 备份 integrity_check=ok，38 张表且无 v3 表；episodes 2002/facts 2002/claims 3/traits 13/commitments 4；整库回滚演练待停服/用户批准
+- GitHub：main 为 72e5f15（P2）；Batch 14-19 仅本地 v3；后续上传需用户明确同意
+- Git：分支 v3；Batch 18 87bafcb；Batch 19 提交见下
+- 已完成：
+  - Batch 17：容量统计/剪枝 API 与 sleep 自动剪枝。
+  - Batch 18：intent/conflict 小模型接入、V3 洞察容量显示、8 维基线报告 V3_FINAL_8DIM_REPORT.md。
+  - Batch 19（P3-T1 睡眠补全）：sleep.js 新增 remAssociate（REM 联想：对活跃胞体做 PPR 关联并新建弱语义隧道，限制数量）与 reconcileConflicts（同 subject/predicate 不同 object 的 active 冲突按 floor_protected/confidence 保留主项，其他标 contested；floor_protected 不被改）；runSleepCore 返回 rem/conflicts 并写入摘要；测试 85/85；新增 SELF_TEST_REPORT.md 与 V3_ROLLBACK_DRILL.md。
+- 待办（最终交付阻塞）：
+  - 重启 DSH 加载 Batch 17-19；验证 /v3/capacity、剪枝（当前 98,625 条隧道）、新 UI 容量显示、V3 洞察、实时 8 维复测；
+  - 已登录浏览器验证 API 200、SSE /projection/stream、页面实点与用户确认；
+  - 整库回滚演练；真实库副本 p95 性能测试；用户最终确认。
