@@ -1,5 +1,7 @@
 # V3_PROGRESS
 
+- 2026-12-22 23:00：Batch 30 按用户反馈重做 Liquid Nebula 动态深空液态玻璃主题：恢复深空星云背景 slow float/twinkle、渐变流光边框与 FlowConnector 流动光点、侧栏流光条、brand/hero 环形星球旋转、卡片/按钮/列表 hover 位移微交互与卡片底部径向波纹；保留 .xfe-item 无 backdrop-filter 与 .xfe-root 内部滚动，防闪烁/防滚不动；V3 洞察 8 维文案改为“实测覆盖 2/8 ｜ 已测均分 0.831（覆盖不足，仅供参考；未测项不填 0）”。测试 85/85 通过。
+
 - 2026-12-22 22:50：Batch 29 修复用户实点问题：1) 恢复 .xfe-root 为 height:100%/overflow-y:auto 修复侧栏打开后无法滚动；2) 找到本子与资产闪烁根因：base CSS 的 .xfe-item/.xfe-snippet backdrop-filter:blur(14px) 仍对 60+ 列表项生效 + 列表全量渲染，已移除所有 backdrop-filter/动画，本子/资产/睡眠列表默认分页显示 12/8 条并可“显示更多”；3) 重做主题为 Orbital Observatory（墨黑青绿+琥珀+品红、锐利 HUD 直角、角标与环形星球，非旧版蓝紫发光）；测试 85/85 通过。
 
 - 2026-12-22 22:40：Batch 28 按用户反馈重设计/修复：PREMIUM_CSS 改为深空星云全息科幻主题（移除旧香槟金 editorial、固定伪元素遮罩、卡片 backdrop-filter/动画，改用高对比深蓝+青/紫/琥珀发光）；侧边栏保持常驻并调整响应式断点与 z-index；实时 8 维接口不再混入 seed（仅真实 metrics），UI 显示实测 x/8、缺失项显示“未测”；本子与资产改为单状态原子刷新并补含义说明/加载/错误态；决策账本增加含义说明与中文标签映射；测试 85/85 通过。
