@@ -1,5 +1,9 @@
 # V3_PROGRESS
 
+- 2026-12-22 22:40：Batch 28 按用户反馈重设计/修复：PREMIUM_CSS 改为深空星云全息科幻主题（移除旧香槟金 editorial、固定伪元素遮罩、卡片 backdrop-filter/动画，改用高对比深蓝+青/紫/琥珀发光）；侧边栏保持常驻并调整响应式断点与 z-index；实时 8 维接口不再混入 seed（仅真实 metrics），UI 显示实测 x/8、缺失项显示“未测”；本子与资产改为单状态原子刷新并补含义说明/加载/错误态；决策账本增加含义说明与中文标签映射；测试 85/85 通过。
+
+- 2026-12-22 21:53：GitHub 上传成功！用户重新刷新 gh 登录后，将本地 v3（含 Batch 1-27：容量/剪枝/性能/模型接入/新 UI 主题/验收指南/数字人评估）上传到 czz0818/dsh-cognitive-memory main，远端从 72e5f15 更新到 9092a766；共 44 个文件（源码/测试/文档，不含 DB/备份/密钥）。测试 85/85；浏览器 UI 实点与回滚演练仍待用户确认。
+
 - 2026-12-22 21:30：Batch 27 完成 UI 重设计（深炭黑 + 香槟金 + 静默玻璃主题，重写侧边栏/顶栏/卡片/按钮/输入/图表样式，响应式）；新增 V3_ACCEPTANCE_GUIDE.md 与 V3_DIGITAL_TWIN_ASSESSMENT.md 及对应可视化页；测试 85/85 通过；新 UI 与指南需重启 DSH/刷新页面后由用户实点验收。
 
 - 2026-12-22 21:12 自动剪枝成功：DSH 睡眠周期执行 pruneAudit 2 次（最近一次 after=13202，removedForgotten=553，trimmedPerSoma=1358；前一次 removedForgotten=85538，trimmedPerSoma=24337）；实时库 tunnels 从 120,649 降到 14,461（somas 2,436：active 776/dormant 114/forgotten 1,546；floor_protected 36）；剪枝后只读 p95：retrieve 203.9ms、projection 2.9ms、brainmap 8.0/17.4ms、hypergraph 6.5ms、somaStats 0.3ms（writeAttempts=0）；性能达标。实时只读 8 维：overall 0.838（2/8 实测：stability 0.7624、efficiency 0.9131；state_drift_7d 0.2376）。
