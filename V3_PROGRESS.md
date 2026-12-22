@@ -1,5 +1,7 @@
 # V3_PROGRESS
 
+- 2026-12-22 23:55：Batch 32 P1 Step 1 完成：新增 lib/unified-memory.js（统一条目模型、只读 SQLite 适配器覆盖 claims/facts/commitments/notebook、createUnifiedMemoryService 去重/冲突/超时隔离/visibility 过滤）；新增 2 个测试，全套 87/87 通过；实时库只读冒烟通过（search 咖啡，未写入）。
+
 - 2026-12-22 23:45：Batch 31（按 V4 对齐计划恢复推进）：1) 锁定用户选择的上一版 A 版为 UI 基线；2) 插件脑图 BRAINMAP 增加真实数据悬停：节点显示胞体 #id、状态、强度、脑区与真实摘要，连线显示隧道端点、权重与类型，均来自 /projection/brainmap 实时数据；3) 新增 V4 统一记忆只读接入层设计稿（适配器接口、统一条目模型、查询/冲突/隐私、验收指标与实施顺序）；测试 85/85 通过。
 
 - 2026-12-22 23:00：Batch 30 按用户反馈重做 Liquid Nebula 动态深空液态玻璃主题：恢复深空星云背景 slow float/twinkle、渐变流光边框与 FlowConnector 流动光点、侧栏流光条、brand/hero 环形星球旋转、卡片/按钮/列表 hover 位移微交互与卡片底部径向波纹；保留 .xfe-item 无 backdrop-filter 与 .xfe-root 内部滚动，防闪烁/防滚不动；V3 洞察 8 维文案改为“实测覆盖 2/8 ｜ 已测均分 0.831（覆盖不足，仅供参考；未测项不填 0）”。测试 85/85 通过。

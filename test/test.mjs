@@ -25,6 +25,7 @@ import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autono
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
+import { createUnifiedMemoryService, createCognitiveMemoryAdapter } from '../lib/unified-memory.js';
 
 function tempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogmem-'));
@@ -1667,6 +1668,76 @@ test('V3 P2 consequence/self-meta: consequence adjusts trait confidence and neur
   const meta = getSelfMetaMemory(s);
   assert.equal(meta.readOnly, true); assert.ok(meta.counts.consequences >= 1); assert.ok(meta.counts.self_time_log >= 0);
   assert.ok(typeof meta.drift7d === 'number'); assert.ok(meta.drift7d > 0.25, String(meta.drift7d)); assert.equal(meta.driftAlert, true); assert.ok(meta.traitLowConfidence >= 0);
+});
+
+test('unified memory: local SQLite read-only adapter searches claims/facts/commitments/notebook', async () => {
+  const { s, dir } = tempStore();
+  try {
+    s.addClaim({ subject: '用户', predicate: '喜欢', object: '白饭', confidence: 0.9, sourceTrust: 0.9, visibility: 'private' }, 1);
+    s.addFact({ content: '用户喜欢喝咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1 });
+    s.addCommitment({ text: '明天交报告', dueAt: Date.now() + 86400000, priority: 0.8, channel: 'main', visibility: 'private' });
+    writeNotebookEntry(s, { kind: 'sleep', title: '睡眠整合', body: '整理了白饭与喝咖啡偏好的证据', tags: ['sleep'] });
+    const countAll = () => ({
+      claims: s.get('SELECT COUNT(*) AS n FROM claims', []).n,
+      facts: s.get('SELECT COUNT(*) AS n FROM facts', []).n,
+      commitments: s.get('SELECT COUNT(*) AS n FROM commitments', []).n,
+      notebook: s.get('SELECT COUNT(*) AS n FROM notebook', []).n
+    });
+    const before = countAll();
+    const adapter = createCognitiveMemoryAdapter(s);
+    assert.equal(adapter.readOnly, true);
+    assert.equal(typeof adapter.write, 'undefined');
+    const sources = await adapter.listSources();
+    assert.equal(sources[0].readOnly, true);
+    assert.equal(sources[0].capabilities.write, false);
+    const rClaim = await adapter.search('白饭', { limit: 10 });
+    const rice = rClaim.items.find((x) => x.kind === 'preference' && x.content.includes('白饭'));
+    assert.ok(rice, JSON.stringify(rClaim));
+    assert.equal(rice.provenance.table, 'claims');
+    assert.equal(rice.source, 'cognitive-memory');
+    const rFact = await adapter.search('咖啡', { kinds: ['fact'] });
+    assert.ok(rFact.items.length >= 1 && rFact.items.every((x) => x.kind === 'fact'));
+    const rCommit = await adapter.search('报告', { kinds: ['commitment'] });
+    assert.ok(rCommit.items.length >= 1 && rCommit.items[0].kind === 'commitment' && Number(rCommit.items[0].validTo) > 0);
+    const rNote = await adapter.search('睡眠', { kinds: ['note'] });
+    assert.ok(rNote.items.length >= 1 && rNote.items[0].kind === 'note');
+    const got = await adapter.get(rice.id);
+    assert.equal(got.id, rice.id);
+    assert.equal(await adapter.get('cognitive-memory:claim:999999'), null);
+    const vis = await adapter.search('咖啡', { kinds: ['fact'], visibility: 'group' });
+    assert.equal(vis.items.length, 0);
+    const svc = createUnifiedMemoryService([adapter, { name: 'broken', async search() { throw new Error('boom'); }, async get() { return null; }, async listSources() { return []; } }], { timeoutMs: 200 });
+    const res = await svc.search('白饭', { limit: 10 });
+    assert.ok(res.items.some((x) => x.kind === 'preference' && x.content.includes('白饭')));
+    assert.ok(res.partialSources.includes('broken'));
+    assert.ok(res.errors.some((e) => e.source === 'broken' && e.error.includes('boom')));
+    assert.deepEqual(countAll(), before);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('unified memory: dedupe across sources, mark conflicts, isolate timeouts', async () => {
+  const mk = (name, items) => ({ name, readOnly: true, async search() { return { items }; }, async get() { return null; }, async listSources() { return []; } });
+  const a = mk('a', [{ id: 'a:1', source: 'a', kind: 'fact', key: 'k1', title: '喜欢白饭', content: '用户喜欢白饭', confidence: 0.8, observedAt: 1000, provenance: { source: 'a' } }]);
+  const b = mk('b', [
+    { id: 'b:1', source: 'b', kind: 'fact', key: 'k1', title: '喜欢白饭', content: '用户喜欢白饭', confidence: 0.9, observedAt: 2000, provenance: { source: 'b' } },
+    { id: 'b:2', source: 'b', kind: 'fact', key: 'k1', title: '喜欢面条', content: '用户喜欢面条', confidence: 0.7, observedAt: 1500, provenance: { source: 'b' } }
+  ]);
+  const hang = { name: 'hang', async search() { return new Promise(() => {}); }, async get() { return null; }, async listSources() { return []; } };
+  const svc = createUnifiedMemoryService([a, b, hang], { timeoutMs: 25, maxPerSource: 10 });
+  const res = await svc.search('', { limit: 10 });
+  const white = res.items.find((x) => x.content === '用户喜欢白饭');
+  assert.ok(white);
+  assert.ok(white.sources.includes('a') && white.sources.includes('b'));
+  assert.equal(Number(white.confidence), 0.9);
+  assert.ok(white.contested);
+  assert.ok(white.conflicts.includes('b:2'));
+  assert.ok(res.partialSources.includes('hang'));
+  assert.ok(res.errors.some((e) => e.source === 'hang' && e.error.includes('timeout')));
+  assert.equal(res.totalBeforeDedupe, 3);
+  assert.ok(res.count <= 2);
 });
 
 
