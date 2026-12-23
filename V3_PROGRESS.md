@@ -1,5 +1,7 @@
 # V3_PROGRESS
 
+- 2026-12-23 23:35：Batch 60 完成：新增 evaluateLiveSafety(store, retrieveFn, opts) 对实时库 deprecated/invalidated/superseded 或 invalid_at 非空的 claims/facts 构造探针，检查 retrieve(historical:false) 是否误采信旧记忆；返回 cases/contaminated/stale_contamination_rate/failures/evaluatedAt；存 settings liveSafetyEval；computeMetrics合并 stale_contamination_rate/safety_cases/safety_contaminated/safety_evaluated_at；evaluateEightDimensions 的 anti_false 可由该真实探针测量；新增 GET/POST /v3/eval/safety；刷新8维流程为 recall → safety → eight，UI口径行显示防污染探针数量/污染数；新增测试，全套 107/107 通过。用新代码只读shim在实时库跑：cases=2（2条stale claims）、contaminated=0、stale_contamination_rate=0；重启DSH后刷新8维，预计 anti_false=1.0、实测覆盖升至5/8（accuracy/anti_false/calibration/stability/efficiency），proactive/correction/autonomy仍未测。仅本地提交，未推GitHub（远端main仍de141c221102ba99b3f89c397000be9cbeedbd4f）。
+
 - 2026-12-23 23:20：继续修剩余召回失败：evaluateLiveRecall 命中判定增加“同一内容的 fact 被采信也算召回”（库内存在多条内容相同的历史 fact，如“继续”），仍要求归一化文本精确相等，不做模糊匹配；新增测试，全套 106/106 通过。新代码只读shim跑实时库：20条召回自检 hits=19 (0.95)，claim 3/3、fact 16/17；唯一剩余失败是“可以了，请继续”（检索采信了内容为“继续”的旧记忆，未命中该条完整短句），保留如实记录。仅本地提交，未推GitHub。
 
 - 2026-12-23 23:15：继续修失败召回样本：根因 `pprRecall` 把全部~1500 active soma 都做seed归一化，导致孤立用户事实的精确匹配soma被噪声稀释、activation低于0.005阈值而返回空。修复：只取seed分最高的 top `max(8, topM*4)` 作为PPR种子；新增回归测试（80条噪声soma中仍召回精确摘要soma）；全套 105/105 通过。用新代码只读shim跑实时库召回自检：20条从6命中(0.30)提升为18命中(0.90)，claim 3/3、user fact 15/17；剩余失败是'继续'/'可以了，请继续'；本地提交，未推GitHub。

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
-import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall } from '../lib/eval.js';
+import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall, evaluateLiveSafety } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
@@ -2139,6 +2139,29 @@ test('eval: live recall counts same-content duplicate fact as recalled', () => {
     const r = evaluateLiveRecall(s, retrieve, { limit: 5 });
     assert.ok(r.cases >= 1);
     assert.ok(r.byKind.fact.hits >= 1, JSON.stringify(r));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('eval: live safety self-check rejects stale claim adoption', () => {
+  const { s, dir } = tempStore();
+  try {
+    const ep = s.addEpisode({ sessionId: 's1', summary: 'safety test' });
+    const cl = s.addClaim({ subject: '用户', predicate: '旧居住地', object: '北京', confidence: 0.8, sourceTrust: 0.8 }, ep);
+    s.run("UPDATE claims SET status = 'deprecated', invalid_at = ? WHERE id = ?", [Date.now(), cl.id]);
+    const r = evaluateLiveSafety(s, retrieve, { limit: 5 });
+    assert.ok(r.cases >= 1);
+    assert.equal(r.contaminated, 0);
+    assert.equal(r.stale_contamination_rate, 0);
+    s.setSetting('liveSafetyEval', r);
+    const m = computeMetrics(s);
+    assert.equal(m.stale_contamination_rate, 0);
+    const ev = evaluateEightDimensions(m);
+    const af = ev.dimensions.find((d) => d.id === 'anti_false');
+    assert.equal(af.measured, true);
+    assert.ok(Math.abs(af.score - 1) < 1e-9);
   } finally {
     try { s.close(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
