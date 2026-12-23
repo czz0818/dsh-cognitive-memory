@@ -1,5 +1,33 @@
 # V3_PROGRESS
 
+- 2026-12-23 18:48：Batch 51 完成：设置页新增行为采集开关卡片（默认关闭，通过 /v3/capture/policy 读写，展示允许事件数/保留天数/单条长度）；node --check lib/client.js 与全套 99/99 通过；用户已确认推送到 GitHub，且 gh auth 已恢复（account czz0818/keyring 正常）。
+
+- 2026-12-23 18:44：用户强调执行顺序：项目达到一定程度/形成完整版本时主动提交并推送本地 git；到达对外发布里程碑时先停下向用户确认，得到确认后才能推 GitHub，未确认前绝不推 GitHub。已将两条写入 lib/rules.js 的 rulesPromptBlock 与测试；全套 99/99 通过；源目标已恢复（revision 14）；仅本地提交，未推 GitHub；gh auth 仍 401（keyring invalid、state dir 沙箱不可写）。
+
+- 2026-12-23 07:05：Batch 49 完成：extractTurnCaptureEvents 对文件类 tool/call 派生 file.edit 事件（仅路径，不采内容，仍走脱敏/白名单）；新增测试，全套 99/99 通过；更新 V4_HANDOFF 与行为采集文档；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:00：Batch 48 完成：新增 V4_HANDOFF.md，汇总本地 HEAD 10fa1c6、98/98 测试、10 个未推送提交、已实现能力、已知缺口与黑盒验收命令；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:25：Batch 47 完成：新增插件集成测试验证 systemPrompt 注入 `行动规则（必须遵守）`/github.push 及自定义规则文本、行为采集 turn-stopping 钩子真实写入并脱敏用户/助手/tool.call 事件；全套 98/98 通过；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:18：Batch 46 完成：行为采集中新增 extractTurnCaptureEvents，从 turn-stopping 会话事件提取本轮 user/assistant 消息摘要与 tool/call 事件（按 callId 去重、最多20条、脱敏/截断），新增测试，全套 97/97 通过；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:12：Batch 45 完成：新增 POST /v3/capture/event 事件注入 API（走策略开关/白名单/脱敏/meta 白名单/保留期）；新增 decision/tool 事件测试，全套 96/96 通过；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:05：Batch 44 完成：新增 createRuntimeMemoryAdapter 只读运行时桥接（供 Supermemory/mnemon 后续注入 search/get 函数）；新增测试，全套 95/95 通过；实时只读检查 capture_events/rules_v1/capturePolicy/feedback=0（默认关闭/无数据），pruneAudit=23；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 07:00：Batch 43 完成：pre-step 在行为采集策略 enabled 时记录 decision 事件（经脱敏/元数据白名单，写入 capture_events，自动保留期清理）；测试 94/94 通过；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 06:55：Batch 42 完成：行为采集接入真实 turn-stopping 钩子（受 captureEnabled + 策略 enabled 双门控，仅采用户/助手消息摘要并经脱敏）；策略/事件持久化（settings capturePolicy + capture_events 表、写入自动保留期清理）；新增 /v3/capture/policy、/v3/capture/events、/v3/capture/purge；测试 94/94 通过；仅本地提交，不推送 GitHub。
+
+- 2026-12-23 06:40：Batch 40 完成：1) 新增 GET/POST /v3/feedback 接口；2) 决策账本增加“有用/无用·需改进”反馈按钮写入真实 feedback；3) 新增 feedback Brier/ECE 可测单测，全套 93/93 通过；仅本地提交，未推送 GitHub（等待 gh 重新登录与用户确认）。
+
+- 2026-12-23 06:35：Batch 39 完成：新增 test/acceptance-metrics.mjs 并生成 V4_ACCEPTANCE_METRICS_REPORT.md；跨会话基线 20 条（正例 18/18、隐私 2/2）通过，实时只读 8 维 overall 0.877、仅 2/8 实测（stability 0.8571、efficiency 0.89655；其余 null）；本地提交，未推送 GitHub。
+
+- 2026-12-23 06:32：Batch 38 完成：1) 探测 Supermemory/mnemon 本地数据形态并记录边界；2) 新增 lib/behavior-capture.js（默认关闭、允许事件白名单、脱敏/元数据白名单/内容截断/保留期过滤）与 V4_BEHAVIOR_CAPTURE.md；3) 新增行为采集隐私测试，全套 92/92 通过；按授权到期规则仅本地提交，不推送 GitHub。
+
+- 2026-12-23 00:06：Batch 36 完成：1) lib/index.js 的 cognitive-memory:rules 系统提示段拼接 rulesPromptBlock(store)；2) 新增 GET/POST /v3/rules、POST /v3/rules/deactivate、POST /v3/rules/check 接口；3) 测试 91/91 通过；本地 commit 后按用户 4 小时授权推送 GitHub。
+
 - 2026-12-23 00:02：Batch 35 完成：1) 新增 lib/rules.js 规则记忆/行动门禁（rulesPromptBlock、github.push 需 localCommit+userConfirmed）；2) lib/core.js 修复孤立 fact 经 soma/PPR 采信（权限/失效/信任/支持度过滤）；3) 新增 2 个测试，全套 91/91 通过；按用户 23:58 授权（先本地 git commit，4 小时内可主动导入 GitHub）提交并推送。
 
 - 2026-12-22 23:58：Batch 33 完成：新增 memoir 只读 JSON 适配器（createMemoirAdapter）；新增 20 条跨会话召回测试集与测试 runner；全套测试 89/89 通过（跨会话正例 18/18，隐私隔离 2/2）；按用户规则仅本地提交，未推送 GitHub；发现孤立 fact（无 claim/evidence_link）不被 retrieve 采用的限制，后续优化。

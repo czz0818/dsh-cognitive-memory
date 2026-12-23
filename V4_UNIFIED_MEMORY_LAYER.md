@@ -2,6 +2,9 @@
 
 - 日期：2026-12-22
 - 实现状态（Batch 32）：已实现 `lib/unified-memory.js` 的本插件 SQLite 只读适配器与统一查询服务；支持 claims/facts/commitments/notebook 统一条目、来源/时间/权限过滤、去重、key 冲突标记、单源失败与超时隔离；`node test/test.mjs` 87/87 通过；实时库只读冒烟通过（未写入）。
+- 实现状态（Batch 44）：新增 `createRuntimeMemoryAdapter({ name, search, get?, sources? })` 只读运行时桥接适配器，为 Supermemory/mnemon 未来通过运行时函数接入做准备（不读取凭据、不绕过鉴权）；测试 95/95 通过。实时库只读检查：capture_events 表 0、rules_v1=0、capturePolicy=0、feedback=0、pruneAudit=23；说明行为采集与反馈仍默认关闭/无数据，自动剪枝持续运行。
+- 实现状态（Batch 38）：探测确认 Supermemory 本地 `dsh-supermemory/state.json` 仅含会话同步元数据（version/sessions/pending/workspaces），不是记忆正文；mnemon 未发现可直接读取的本地记忆文件；不抓取凭据/不绕过插件鉴权，后续通过运行时只读接口接入。新增 `lib/behavior-capture.js` 与 `V4_BEHAVIOR_CAPTURE.md`（默认关闭、事件白名单、脱敏、meta 白名单、保留期过滤）；测试 92/92 通过。
+- 实现状态（Batch 36）：规则模块已接入插件：`lib/index.js` 的 systemPrompt `cognitive-memory:rules` 段现在拼接 `rulesPromptBlock(store)`；新增 `/v3/rules`（GET/POST）、`/v3/rules/deactivate`、`/v3/rules/check` 接口；全套 91/91 通过。
 - 实现状态（Batch 35）：新增 `lib/rules.js` 耐用规则记忆与行动门禁：`recordRule/listRules/matchingRules/checkActionGate/rulesPromptBlock/deactivateRule`；`github.push` 硬门禁要求 `localCommit===true` 且 `userConfirmed===true`；修复孤立 fact 召回：soma 无 claim/evidence_link 时以 `fact:` 候选进入检索并经 PPR 采信（校验失效/权限/信任/支持度）；新增规则与孤立事实测试，全套 91/91 通过。
 - 实现状态（Batch 33）：新增 `createMemoirAdapter` 只读 JSON 适配器（读取 `dsh-memoir.json` 的 projects/entries，映射为统一 note 条目，支持检索/按 id 读取，无写方法）；新增 `test/cross-session-cases.json` 20 条跨会话召回基线（偏好/事实/承诺/纠偏/私密隔离）与自动测试；全套 `node test/test.mjs` **89/89 通过**（正例 18/18，隐私隔离 2/2）。注意：直接 `addFact` 且无 claim/evidence_link 的孤立事实不会被 `retrieve` 采用；当前基线使用 claim-backed 结构化记忆，孤立事实的召回链路是后续优化点。
 - 目标：让不同来源的记忆可被统一查询，回答前带来源、时间、权限与冲突信息；暂不强制迁移，不默认写入外部系统。

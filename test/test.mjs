@@ -25,8 +25,11 @@ import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autono
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
-import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter } from '../lib/unified-memory.js';
+import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter } from '../lib/unified-memory.js';
 import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule } from '../lib/rules.js';
+import { DEFAULT_CAPTURE_POLICY, ALLOWED_CAPTURE_EVENTS, createCapturePolicy, sanitizeText, sanitizeCaptureEvent, filterRetention } from '../lib/behavior-capture.js';
+import { getCapturePolicy, saveCapturePolicy, recordCaptureEvent, listCaptureEvents, purgeCaptureEvents } from '../lib/behavior-capture.js';
+import { extractTurnCaptureEvents } from '../lib/behavior-capture.js';
 
 function tempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogmem-'));
@@ -186,6 +189,39 @@ test('plugin: hooks, tools, systemPrompt, turn capture', async () => {
   hooks['agent/turn-stopping']({ agent });
   const claims = api.store.listClaims(20);
   assert.ok(claims.some((c) => c.object === '白饭'));
+});
+
+test('plugin integration: rules injected into systemPrompt and capture hooks store sanitized events', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cogint-'));
+  const hooks = {};
+  let section = null;
+  const ctx = { on: (ev, fn) => { hooks[ev] = fn; }, systemPrompt: { section: (s) => { section = s; } }, tools: { register: () => {} }, effect: (fn) => { fn(); }, logger: { warn: () => {}, info: () => {} } };
+  const api = apply(ctx, { enabled: true, dataDir: dir });
+  try {
+    assert.ok(section && typeof section.text === 'function');
+    const basePrompt = section.text();
+    assert.ok(basePrompt.includes('行动规则（必须遵守）'));
+    assert.ok(basePrompt.includes('github.push'));
+    recordRule(api.store, { text: '测试规则：外部动作前先确认', actions: ['external.send'] });
+    assert.ok(section.text().includes('测试规则：外部动作前先确认'));
+    saveCapturePolicy(api.store, { enabled: true, events: ['message.user', 'message.assistant', 'tool.call'], retentionDays: 7 });
+    const agent = { session: { id: 'cap-s1', header: { id: 'cap-s1' }, snapshotEvents: () => [
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '测试采集 phone 13812345678' }] } },
+      { type: 'tool/call', data: { callId: 'c1', name: 'run_code', arguments: '{"code":"token=ghp_abcdefgh12345678"}' } },
+      { type: 'assistant/message', data: { content: [{ type: 'text', text: '采集完成' }] } }
+    ] } };
+    await hooks['agent/turn-stopping']({ agent });
+    const evs = listCaptureEvents(api.store, { limit: 20 });
+    assert.ok(evs.some((e) => e.type === 'tool.call' && e.meta.tool === 'run_code'));
+    assert.ok(evs.some((e) => e.type === 'message.user'));
+    assert.ok(evs.some((e) => e.type === 'message.assistant'));
+    assert.ok(!JSON.stringify(evs).includes('13812345678'));
+    assert.ok(!JSON.stringify(evs).includes('ghp_abcdefgh12345678'));
+    assert.equal(api.store.getSetting('capturePolicy').enabled, true);
+  } finally {
+    try { api.store.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
 });
 
 test('switches & budget: dailyInjectChars=0 blocks injection; toolsEnabled=false registers no tools', async () => {
@@ -1807,6 +1843,26 @@ test('cross-session recall: 20-case baseline', () => {
   assert.equal(privacyHits, privacyTotal);
 });
 
+test('unified memory: runtime read-only adapter bridge (Supermemory/mnemon future)', async () => {
+  const adapter = createRuntimeMemoryAdapter({
+    name: 'supermemory-bridge',
+    async search(query) { return { items: [{ id: 'sm:1', kind: 'preference', title: '喜欢咖啡', content: '用户喜欢咖啡', observedAt: 1234, confidence: 0.8 }] }; },
+    async get(id) { return id === 'sm:1' ? { id, content: '用户喜欢咖啡', kind: 'preference' } : null; }
+  });
+  assert.equal(adapter.readOnly, true);
+  assert.equal(typeof adapter.write, 'undefined');
+  const src = await adapter.listSources();
+  assert.equal(src[0].name, 'supermemory-bridge');
+  const r = await adapter.search('咖啡', { limit: 5 });
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].source, 'supermemory-bridge');
+  const g = await adapter.get('sm:1');
+  assert.equal(g.content, '用户喜欢咖啡');
+  const svc = createUnifiedMemoryService([adapter]);
+  const res = await svc.search('咖啡');
+  assert.ok(res.items.some((x) => x.source === 'supermemory-bridge'));
+});
+
 test('retrieval: isolated fact without claim is adopted via PPR', () => {
   const { s, dir } = tempStore();
   try {
@@ -1843,8 +1899,153 @@ test('rules: durable rule memory and action gate', () => {
     const block = rulesPromptBlock(s);
     assert.ok(block.includes('github.push'));
     assert.ok(block.includes('用户确认'));
+    assert.ok(block.includes('本地 git'));
+    assert.equal(checkActionGate(s, 'git.push', {}).allowed, true);
     assert.equal(deactivateRule(s, rule.id), true);
     assert.equal(listRules(s).filter((x) => x.active).length, 0);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('behavior capture: privacy policy, redaction, allowlist and retention', () => {
+  assert.equal(DEFAULT_CAPTURE_POLICY.enabled, false);
+  const off = sanitizeCaptureEvent({ type: 'message.user', summary: 'hi' });
+  assert.equal(off.captured, false); assert.equal(off.reason, 'DISABLED');
+  const pol = createCapturePolicy({ enabled: true, events: ['message.user', 'file.edit'], retentionDays: 7, maxContentChars: 200 });
+  assert.equal(pol.enabled, true);
+  assert.equal(pol.events.length, 2);
+  const secretText = 'token=ghp_abcdefgh12345678 phone 13812345678 email a@b.com password=hunter2 id 350203199001011234';
+  const raw = sanitizeCaptureEvent({ type: 'message.user', summary: secretText, sessionId: 'session-A', ts: Date.now(), meta: { tool: 'run_code', path: 'lib/test.js', apiKey: 'SECRET', password: 'x', extra: 'dropme' } }, pol);
+  assert.equal(raw.captured, true);
+  assert.ok(raw.event.summary.includes('[REDACTED_TOKEN]') || raw.event.summary.includes('token=[REDACTED]'));
+  assert.ok(!raw.event.summary.includes('13812345678'));
+  assert.ok(!raw.event.summary.includes('a@b.com'));
+  assert.ok(!raw.event.summary.includes('hunter2'));
+  assert.ok(!raw.event.summary.includes('350203199001011234'));
+  assert.equal(raw.event.meta.tool, 'run_code');
+  assert.equal(raw.event.meta.path, 'lib/test.js');
+  assert.equal(raw.event.meta.apiKey, undefined);
+  assert.equal(raw.event.meta.password, undefined);
+  assert.equal(raw.event.meta.extra, undefined);
+  const denied = sanitizeCaptureEvent({ type: 'file.edit', summary: 'x' }, { enabled: true, events: ['message.user'] });
+  assert.equal(denied.captured, false); assert.equal(denied.reason, 'EVENT_NOT_ALLOWED');
+  const unknown = sanitizeCaptureEvent({ type: 'screen.raw', summary: 'x' }, { enabled: true });
+  assert.equal(unknown.captured, false); assert.equal(unknown.reason, 'EVENT_TYPE_NOT_ALLOWED');
+  const long = sanitizeCaptureEvent({ type: 'message.user', summary: 'a'.repeat(500) }, pol);
+  assert.ok(long.event.summary.length <= 200);
+  const now = Date.now();
+  const kept = filterRetention([{ ts: now - 1000 }, { ts: now - 10 * 86400000 }], pol, now);
+  assert.equal(kept.length, 1);
+  assert.ok(ALLOWED_CAPTURE_EVENTS.includes('tool.call') && ALLOWED_CAPTURE_EVENTS.includes('correction'));
+});
+
+test('behavior capture: policy persistence, storage and retention purge', () => {
+  const { s, dir } = tempStore();
+  try {
+    assert.equal(getCapturePolicy(s).enabled, false);
+    const off = recordCaptureEvent(s, { type: 'message.user', summary: 'hi' });
+    assert.equal(off.captured, false);
+    const pol = saveCapturePolicy(s, { enabled: true, events: ['message.user'], retentionDays: 7, maxContentChars: 100 });
+    assert.equal(pol.enabled, true);
+    const rec = recordCaptureEvent(s, { type: 'message.user', summary: 'phone 13812345678 token=ghp_abcdefgh12345678', sessionId: 's1', ts: Date.now(), meta: { tool: 'run_code', apiKey: 'x' } });
+    assert.equal(rec.captured, true); assert.ok(rec.id > 0);
+    const events = listCaptureEvents(s, { limit: 10 });
+    assert.equal(events.length, 1);
+    assert.ok(events[0].summary.includes('[REDACTED'));
+    assert.ok(!events[0].summary.includes('13812345678'));
+    assert.equal(events[0].meta.tool, 'run_code');
+    assert.equal(events[0].meta.apiKey, undefined);
+    const denied = recordCaptureEvent(s, { type: 'file.edit', summary: 'x' });
+    assert.equal(denied.captured, false); assert.equal(denied.reason, 'EVENT_NOT_ALLOWED');
+    const oldRec = recordCaptureEvent(s, { type: 'message.user', summary: 'old', ts: Date.now() - 10 * 86400000 });
+    assert.equal(oldRec.captured, true);
+    assert.ok(listCaptureEvents(s, { limit: 10 }).every((e) => e.summary !== 'old'));
+    const removed = purgeCaptureEvents(s, getCapturePolicy(s), Date.now());
+    assert.ok(removed >= 0);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('behavior capture: decision/tool event ingestion shape', () => {
+  const { s, dir } = tempStore();
+  try {
+    const pol = saveCapturePolicy(s, { enabled: true, events: ['decision', 'tool.call'], retentionDays: 1 });
+    const d = recordCaptureEvent(s, { type: 'decision', summary: '意图=factual_lookup 选择=answer_with_memory', meta: { intent: 'factual_lookup', chosen: 'answer_with_memory', channel: 'main', apiKey: 'SECRET' } }, pol);
+    assert.equal(d.captured, true);
+    const t = recordCaptureEvent(s, { type: 'tool.call', summary: 'run_code token=ghp_abcdefgh12345678', meta: { tool: 'run_code', path: 'lib/x.js', password: 'x' } }, pol);
+    assert.equal(t.captured, true);
+    const evs = listCaptureEvents(s, { limit: 10 });
+    assert.equal(evs.length, 2);
+    assert.ok(evs.some((e) => e.type === 'decision' && e.meta.intent === 'factual_lookup'));
+    assert.ok(evs.every((e) => !JSON.stringify(e).includes('ghp_abcdefgh12345678') && !JSON.stringify(e).includes('SECRET') && !JSON.stringify(e).includes('"password"')));
+    const denied = recordCaptureEvent(s, { type: 'decision', summary: 'x' }, createCapturePolicy({ enabled: true, events: ['message.user'] }));
+    assert.equal(denied.captured, false);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('behavior capture: extract current-turn message + tool.call events', () => {
+  const { s, dir } = tempStore();
+  try {
+    const evs = [
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我查一下 phone 13812345678' }] } },
+      { type: 'tool/call', data: { callId: 'c1', name: 'run_code', arguments: '{"code":"token=ghp_abcdefgh12345678"}' } },
+      { type: 'tool/call', data: { callId: 'c1', name: 'run_code', arguments: '{"code":"token=ghp_abcdefgh12345678"}' } },
+      { type: 'assistant/message', data: { content: [{ type: 'text', text: '完成' }] } }
+    ];
+    const extracted = extractTurnCaptureEvents(evs);
+    assert.equal(extracted.filter((e) => e.type === 'tool.call').length, 1);
+    const pol = saveCapturePolicy(s, { enabled: true, events: ['message.user', 'tool.call', 'message.assistant'], retentionDays: 7 });
+    for (const e of extracted) recordCaptureEvent(s, { ...e, sessionId: 's1' }, pol);
+    const list = listCaptureEvents(s, { limit: 10 });
+    assert.ok(list.some((e) => e.type === 'tool.call' && e.meta.tool === 'run_code'));
+    assert.ok(!JSON.stringify(list).includes('ghp_abcdefgh12345678'));
+    assert.ok(!JSON.stringify(list).includes('13812345678'));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('behavior capture: derive file.edit from file tool call without content', () => {
+  const { s, dir } = tempStore();
+  try {
+    const extracted = extractTurnCaptureEvents([
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '修改文件' }] } },
+      { type: 'tool/call', data: { callId: 'f1', name: 'write_file', arguments: '{"path":"lib/example.js","content":"password=SECRET"}' } }
+    ]);
+    const fe = extracted.find((e) => e.type === 'file.edit');
+    assert.ok(fe && fe.meta.path === 'lib/example.js');
+    assert.ok(!JSON.stringify(fe).includes('SECRET'));
+    const pol = saveCapturePolicy(s, { enabled: true, events: ['message.user', 'tool.call', 'file.edit'], retentionDays: 7 });
+    for (const e of extracted) recordCaptureEvent(s, { ...e, sessionId: 's1' }, pol);
+    const list = listCaptureEvents(s, { limit: 10 });
+    assert.ok(list.some((e) => e.type === 'file.edit' && e.meta.path === 'lib/example.js'));
+    assert.ok(!JSON.stringify(list).includes('password=SECRET'));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('feedback: add/list and Brier/ECE become measurable', () => {
+  const { s, dir } = tempStore();
+  try {
+    const id1 = s.addFeedback({ decisionId: 1, chosen: 'answer_with_memory', outcome: 1, confidence: 0.9, note: 'test-good' });
+    const id2 = s.addFeedback({ decisionId: 1, chosen: 'answer_with_memory', outcome: 0, confidence: 0.4, note: 'test-bad' });
+    assert.ok(id1 > 0 && id2 > 0);
+    const fb = s.listFeedback(10);
+    assert.equal(fb.length, 2);
+    const m = computeMetrics(s);
+    assert.equal(m.feedback_count, 2);
+    assert.ok(m.brier_score != null && m.brier_score >= 0);
+    assert.ok(m.ece != null && m.ece >= 0);
   } finally {
     try { s.close(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
