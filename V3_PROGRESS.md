@@ -1,5 +1,21 @@
 # V3_PROGRESS
 
+- 2026-12-23 23:20：继续修剩余召回失败：evaluateLiveRecall 命中判定增加“同一内容的 fact 被采信也算召回”（库内存在多条内容相同的历史 fact，如“继续”），仍要求归一化文本精确相等，不做模糊匹配；新增测试，全套 106/106 通过。新代码只读shim跑实时库：20条召回自检 hits=19 (0.95)，claim 3/3、fact 16/17；唯一剩余失败是“可以了，请继续”（检索采信了内容为“继续”的旧记忆，未命中该条完整短句），保留如实记录。仅本地提交，未推GitHub。
+
+- 2026-12-23 23:15：继续修失败召回样本：根因 `pprRecall` 把全部~1500 active soma 都做seed归一化，导致孤立用户事实的精确匹配soma被噪声稀释、activation低于0.005阈值而返回空。修复：只取seed分最高的 top `max(8, topM*4)` 作为PPR种子；新增回归测试（80条噪声soma中仍召回精确摘要soma）；全套 105/105 通过。用新代码只读shim跑实时库召回自检：20条从6命中(0.30)提升为18命中(0.90)，claim 3/3、user fact 15/17；剩余失败是'继续'/'可以了，请继续'；本地提交，未推GitHub。
+
+- 2026-12-23 22:40：针对用户反馈：1) 8维截图数值核对一致（accuracy0.20=召回自检4/20，calibration0.38=1-ECE0.620，Brier0.396，stability0.79，efficiency0.86，均分0.559）；accuracy偏低主因自检抽样误含工具/助手操作事实（live facts: tool4872/assistant496/user234），已修为只抽 active claims + source_type=user facts，并加测试；2) 决策反馈按钮：服务端其实已记录 #341(id15 outcome1 conf0.59) 与 #343(id14 outcome1 conf0.75)，但旧UI选中态不明显、全局busy可能吞点击。已改为按行 feedbackBusyId 禁用、POST成功后乐观更新 d.feedback 并立即刷新、按钮显示 primary+✓ 选中态、成功/失败都有提示；新增测试，全套 104/104 通过；本地提交，未推 GitHub。
+
+- 2026-12-23 22:30：Batch 59 完成：新增 POST /v3/eval/eight，刷新 8 维时同时 store.recordEval(metrics) 写入 eval_runs；设置页“刷新 8 维评估”改为先 POST /v3/eval/recall 再 POST /v3/eval/eight；测试 103/103 通过；实时检查当前进程仍在旧代码：liveRecallEval=null、eval_runs=4（最后 id4 旧数据）、decisions 339/withDetail 9、feedback raw13/unique4、capture tool.call253/decision23/message.user19/message.assistant19；需再重启加载最新代码；仅本地提交，未推 GitHub。
+
+- 2026-12-23 22:25：Batch 58 完成：新增 `evaluateLiveRecall(store, retrieveFn, opts)`（从实时 active claims/facts 各采样最多20条，用其文本检索并检查是否被 adopted 召回；隐私作用域 main/private；结果存 settings `liveRecallEval`）；computeMetrics 读取并输出 recall/recall_cases/recall_hits/recall_evaluated_at；`evaluateEightDimensions` accuracy 在召回自检存在时显示召回自检结果，否则仍为未测；新增 GET/POST `/v3/eval/recall`；设置页“刷新 8 维评估”先运行召回自检再取 8 维，口径行显示“召回自检 hits/cases”。新增单测，全套 103/103 通过；仅本地提交，未推 GitHub；需重启 DSH 加载。
+
+- 2026-12-23 22:20：Batch 57 完成：新增只读验收脚本 test/live-acceptance-readonly.mjs（检查 rules_v1 active、decisions.detail 明细行、有效 feedback 去重后的 Brier/ECE、capturePolicy 与 capture_events 类型计数、最近 eval_runs），旧重复 feedback 行作为 warning 不阻断（指标按 decision_id 去重）；实时检查结果：rulesActive=1、decisions=335/withDetail=5、feedback raw13/unique4（legacy duplicate 9）、Brier0.3963/ECE0.62、capture enabled(9类 events) tool.call176/decision19/message.user15/message.assistant15；ok=true；本地提交，不推 GitHub。
+
+- 2026-12-23 21:05：发现实时反馈出现重复点击：13 条 feedback 中 11 条都指向决策 #332（同 confidence 0.79，outcome 0/1 混杂），会污染 8 维校准度。修复：1) store.addFeedback 对同一 decisionId 采用 upsert，避免重复行；2) eval.computeMetrics 按 decision_id 去重（保留最新）并返回 feedback_rows_total；3) /decisions 附带最新反馈状态，决策账本显示“已记录反馈”及禁用 busy 双提交；4) 更新测试覆盖 update 与历史重复行去重。测试 102/102 通过；仅本地提交，未推 GitHub；需重启 DSH 加载。
+
+- 2026-12-23 20:50：修复验收反馈暴露的 3 个问题：1) decisions 增加 detail 字段，保存用户问题/采信证据/系统建议并在决策账本展示，旧记录无明细时明确提示且禁用反馈按钮；2) 脑图节点增加 summary/modality/created_at，悬停显示多行摘要、状态/强度/脑区与关联隧道（最多6条），连线显示两端/权重/类型/抑制性；3) 8维 accuracy 不再用 1-Brier 兜底（避免与校准度共用同一反馈样本重复计分），accuracy 需真实 recall 数据，否则未测；calibration 明细带 feedback_count/Brier/ECE，并在 UI 显示口径。测试 102/102 通过；仅本地提交，未推 GitHub。
+
 - 2026-12-23 19:18：Batch 55 完成：新增 ensureWorkflowRules，在新库/未设置 rules_v1 的插件首次加载时写入“本地 git 主动提交/推送、GitHub 发布里程碑先经用户确认”规则到 rules_v1；已撤销后不会自动重加；新增测试，全套 100/100 通过；仅本地提交，不推 GitHub。
 
 - 2026-12-23 19:15：Batch 54 完成：更新验收报告与交接文档到最新状态（99/99 测试、GitHub 快照 748b8b35、行为采集开关/日志、本地未推提交 e6db388/2e3c0b3）；仅本地提交，不推 GitHub。

@@ -4,7 +4,7 @@
 - 仓库：`dsh-cognitive-memory`（本地分支 v3）
 - 本地最新提交：以 `git log --oneline -1` 为准（此前已推送快照含 `c24c960`；之后 `e6db388`、`2e3c0b3` 仅本地）
 - 远端 `main` 已确认：`748b8b351545ce1653a7d5128e1f59d99e1fca18`（2026-12-23 18:54 用户明确确认“确认推送到 GitHub”后推送；53 个文件）
-- 自动化测试：`node test/test.mjs` → **100/100 通过**
+- 自动化测试：`node test/test.mjs` → **106/106 通过**
 
 ## Git 说明
 - 本地 v3 分支保留完整提交历史；远端 main 通过 GitHub Git Data API 同步了最新源码/测试/文档快照（提交 `748b8b35`）。
@@ -18,6 +18,38 @@
 4. 反馈入口：`GET/POST /v3/feedback`，决策账本“有用/无用·需改进”按钮；单测证明写入反馈后 Brier/ECE 变为可计算。
 5. 高价值行为采集：`lib/behavior-capture.js` 默认关闭、事件白名单、脱敏、meta 白名单、截断、保留期；策略/事件本地持久化；turn-stopping 采集消息摘要 + `tool.call`（callId 去重、每轮最多 20）+ 文件工具参数派生 `file.edit`（仅路径），pre-step 采集 decision；settings 页有行为采集开关卡片与最近 5 条脱敏采集日志；API `/v3/capture/*`；集成测试验证脱敏入库。
 6. 端到端集成测试：验证 systemPrompt 注入规则段、recordRule 自定义规则可见、turn-stopping 采集脱敏事件写入 `capture_events`。
+
+## 2026-12-23 23:20 本地增量（未推 GitHub）
+- `evaluateLiveRecall` 命中规则补充：同内容 fact（重复历史事实）被采信也计召回，仍精确文本匹配；新增测试，全套 106/106 通过。
+- 新代码只读 shim 跑实时库：`cases=20, hits=19, recall=0.95`（claim 3/3、fact 16/17），唯一剩余失败为“可以了，请继续”（采信了内容为“继续”的旧记忆）。实时运行进程仍需重启加载。
+
+## 2026-12-23 23:15 本地增量（未推 GitHub）
+- 修复 `pprRecall` 种子稀释：仅保留 seed 分最高的 `max(8, topM*4)` 个种子；新增 80 条噪声 soma 回归测试；全套 105/105 通过。
+- 用新代码只读 shim 在实时库运行召回自检：`cases=20, hits=18, recall=0.90`（claim 3/3、user fact 15/17），剩余失败是“继续”“可以了，请继续”等短句。实时进程需重启加载该修复。
+
+## 2026-12-23 22:40 本地增量（未推 GitHub）
+- 召回自检样本过滤：`evaluateLiveRecall` 只抽 active claims 与 `source_type='user'` facts，排除 tool/assistant 操作记录；新增测试，自动测试 104/104 通过。
+- 决策反馈 UI：按行 `feedbackBusyId` 禁用、成功乐观更新 `d.feedback` 并刷新、按钮 primary+✓ 选中态、成功/失败提示；服务端此前已记录 #341/#343 feedback，说明接口可用但选中态/点击体验需加强。
+
+## 2026-12-23 22:30 本地增量（未推 GitHub）
+- 刷新 8 维改为 POST `/v3/eval/eight` 并 `store.recordEval(metrics)` 写入 eval_runs；UI 刷新流程为 `POST /v3/eval/recall` → `POST /v3/eval/eight`。
+- 实时检查（最新代码尚未重启加载）：`liveRecallEval=null`、`eval_runs=4`（最后 id4 为旧数据）、`decisions=339/withDetail=9`、`feedback raw=13/unique=4`、`capture tool.call=253/decision=23/message.user=19/message.assistant=19`。
+- 自动化测试 103/103 通过；仅本地提交，未推 GitHub。
+
+## 2026-12-23 22:25 本地增量（未推 GitHub）
+- 8维 accuracy 可测：新增 `evaluateLiveRecall` 抽样当前库 active claims/facts 做召回自检，结果存 `liveRecallEval` 并进入 computeMetrics；新增 GET/POST `/v3/eval/recall`；刷新 8 维时先跑召回自检；UI 显示“召回自检 hits/cases”。
+- 自动化测试 103/103 通过；仅本地提交，未推 GitHub。
+
+## 2026-12-23 22:20 本地增量（未推 GitHub）
+- 新增只读验收脚本：`node test/live-acceptance-readonly.mjs`（检查 rules_v1、decisions.detail、feedback 有效去重指标、capture 策略/事件计数、最近 eval_runs；输出 JSON 与 ok 标记）。
+- feedback 去重：同 decisionId upsert、computeMetrics 按 decision_id 去重保留最新、/decisions 带反馈状态、UI 禁用 busy 防重复点击；commit `8cc58f1`。
+- 实时检查（重启前 f597f1f+8cc58f1 未全部加载）：decisions 335/withDetail 5，feedback raw13/unique4（legacy duplicate 9），Brier0.3963/ECE0.62，capture enabled，tool.call176/decision19/message.user15/message.assistant15，rulesActive=1。
+
+## 2026-12-23 20:50 本地增量（未推 GitHub）
+- 决策账本：decisions.detail 持久化用户问题/采信证据/系统建议，UI 展示；旧记录缺明细提示且禁用反馈。
+- 脑图悬停：节点显示完整摘要、状态/强度/脑区、关联隧道；连线显示两端/权重/类型/抑制性。
+- 8维准确性：accuracy 不再用 1-Brier 兜底（否则与 calibration 同源重复计分），需真实 recall 数据；calibration 显示反馈条数/Brier/ECE 口径。
+- 本地测试 102/102；未推 GitHub，等待下一里程碑确认。
 
 ## 已验证的实时/环境事实
 - 实时库只读检查（上次）：`capture_events` 尚未创建、`rules_v1=0`、`capturePolicy=0`、`feedback=0`、`pruneAudit=23`；说明行为采集/反馈默认关闭且没有真实数据。
@@ -33,7 +65,7 @@
 ## 黑盒验收命令
 ```bash
 cd dsh-cognitive-memory   # 仓库根目录
-node test/test.mjs        # 100/100 通过
+node test/test.mjs        # 106/106 通过
 node test/acceptance-metrics.mjs  # 跨会话 20 条基线
 ```
 - 实时库只读检查不要写库；workspace 根目录的 `v3-live-eval-readonly.mjs` 可获取只读 8 维与 raw 计数（如有）。

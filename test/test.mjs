@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
-import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions } from '../lib/eval.js';
+import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
@@ -2051,11 +2051,105 @@ test('behavior capture: derive file.edit from file tool call without content', (
   }
 });
 
+test('decision ledger: persists query and adopted evidence detail', () => {
+  const { s, dir } = tempStore();
+  try {
+    const id = s.recordDecision({ intent: 'decision_support', cognitiveLevel: 2, candidates: ['answer_with_memory'], scores: { answer_with_memory: 0.5 }, chosen: 'answer_with_memory', rationale: 'route=L2, adopted=1', selfScore: 0.6, detail: { query: '我喜欢吃什么？', evidence: [{ kind: 'claim', id: 7, text: '用户 喜欢 白饭', confidence: 0.9 }], guidance: '可引用证据' } });
+    assert.ok(id > 0);
+    const row = s.recentDecisions(1)[0];
+    const detail = JSON.parse(row.detail);
+    assert.equal(detail.query, '我喜欢吃什么？');
+    assert.equal(detail.evidence[0].text, '用户 喜欢 白饭');
+    assert.equal(detail.guidance, '可引用证据');
+    assert.ok(s.get("SELECT COUNT(*) n FROM pragma_table_info('decisions') WHERE name='detail'", []).n === 1);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3 P3 eval: accuracy requires real recall, not feedback Brier fallback', () => {
+  const r = evaluateEightDimensions({ brier_score: 0.34, ece: 0.58, feedback_count: 2 });
+  const acc = r.dimensions.find((d) => d.id === 'accuracy');
+  assert.equal(acc.measured, false);
+  const cal = r.dimensions.find((d) => d.id === 'calibration');
+  assert.equal(cal.measured, true);
+  assert.ok(Math.abs(cal.score - 0.42) < 1e-9);
+  assert.equal(cal.detail.feedback_count, 2);
+});
+
+test('eval: live recall self-check ignores tool/assistant operational facts', () => {
+  const { s, dir } = tempStore();
+  try {
+    const ep = s.addEpisode({ sessionId: 's1', summary: 'recall noise test' });
+    s.addFact({ content: '用户喜欢喝手冲咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+    s.addFact({ content: '[动作结果] 完成', sourceType: 'tool', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 2, episodeId: ep });
+    const r = evaluateLiveRecall(s, retrieve, { limit: 10 });
+    assert.ok(r.cases >= 1);
+    assert.ok(r.failures.every((f) => !String(f.query).includes('[动作结果]')));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('eval: live recall self-check measures active claim retrieval', () => {
+  const { s, dir } = tempStore();
+  try {
+    const ep = s.addEpisode({ sessionId: 's1', summary: 'recall test' });
+    const fid = s.addFact({ content: '用户喜欢喝手冲咖啡', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1, episodeId: ep });
+    const cid = s.addClaim({ subject: '用户', predicate: '喜欢', object: '手冲咖啡', confidence: 0.9, sourceTrust: 0.9 }, ep);
+    s.linkEvidence('claim', cid, fid, 'supports');
+    const r = evaluateLiveRecall(s, retrieve, { limit: 10 });
+    assert.ok(r.cases >= 1);
+    assert.ok(r.byKind.claim.cases >= 1);
+    assert.ok(r.byKind.claim.hits >= 1, JSON.stringify(r));
+    assert.ok(r.recall != null && r.recall > 0);
+    s.setSetting('liveRecallEval', r);
+    const m = computeMetrics(s);
+    assert.ok(m.recall != null);
+    assert.equal(m.recall_cases, r.cases);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('experience: pprRecall surfaces exact-summary soma among many noise somas', () => {
+  const { s, dir } = tempStore();
+  try {
+    const fid = s.addFact({ content: '插件有什么功能', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: 1 });
+    const target = createSomaFromFact(s, s.getFact(fid));
+    for (let i = 0; i < 80; i++) {
+      const nid = s.addFact({ content: '噪声记忆' + i, sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: i + 2 });
+      createSomaFromFact(s, s.getFact(nid));
+    }
+    const r = pprRecall(s, '插件有什么功能', { topM: 6 });
+    assert.ok(r.some((x) => x.id === target.id), JSON.stringify(r.slice(0, 3)));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('eval: live recall counts same-content duplicate fact as recalled', () => {
+  const { s, dir } = tempStore();
+  try {
+    for (let i = 0; i < 2; i++) { const fid = s.addFact({ content: '继续', sourceType: 'user', channel: 'main', visibility: 'private', sessionId: 's1', eventSeq: i + 1 }); createSomaFromFact(s, s.getFact(fid)); }
+    const r = evaluateLiveRecall(s, retrieve, { limit: 5 });
+    assert.ok(r.cases >= 1);
+    assert.ok(r.byKind.fact.hits >= 1, JSON.stringify(r));
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 test('feedback: add/list and Brier/ECE become measurable', () => {
   const { s, dir } = tempStore();
   try {
     const id1 = s.addFeedback({ decisionId: 1, chosen: 'answer_with_memory', outcome: 1, confidence: 0.9, note: 'test-good' });
-    const id2 = s.addFeedback({ decisionId: 1, chosen: 'answer_with_memory', outcome: 0, confidence: 0.4, note: 'test-bad' });
+    const id2 = s.addFeedback({ decisionId: 2, chosen: 'answer_with_memory', outcome: 0, confidence: 0.4, note: 'test-bad' });
     assert.ok(id1 > 0 && id2 > 0);
     const fb = s.listFeedback(10);
     assert.equal(fb.length, 2);
@@ -2063,6 +2157,13 @@ test('feedback: add/list and Brier/ECE become measurable', () => {
     assert.equal(m.feedback_count, 2);
     assert.ok(m.brier_score != null && m.brier_score >= 0);
     assert.ok(m.ece != null && m.ece >= 0);
+    const id2b = s.addFeedback({ decisionId: 2, chosen: 'answer_with_memory', outcome: 1, confidence: 0.6, note: 'test-updated' });
+    assert.equal(id2b, id2);
+    assert.equal(s.listFeedback(10).length, 2);
+    s.run("INSERT INTO feedback(decision_id, chosen, outcome, confidence, note, ts) VALUES(?,?,?,?,?,?)", [1, '', 0.2, 0.3, 'legacy-dup', Date.now()]);
+    const m2 = computeMetrics(s);
+    assert.equal(m2.feedback_count, 2);
+    assert.ok(m2.feedback_rows_total >= 3);
   } finally {
     try { s.close(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
