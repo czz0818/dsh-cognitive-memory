@@ -22,6 +22,7 @@
 - Batch 43：`pre-step` 在策略 enabled 时采集 `decision` 事件（意图/路由/选择/采信数量、session/channel，不含原始隐私）。
 - Batch 46：`agent/turn-stopping` 通过 `extractTurnCaptureEvents(events)` 采集本轮 `tool/call` 会话事件（工具名 + 原始参数摘要，按 callId 去重、每轮最多 20 条，仍经脱敏/截断/保留期）。
 - Batch 51：设置页新增“行为采集（默认关闭）”开关卡片，通过 `GET/POST /v3/capture/policy` 读取/保存；开启时默认启用 `message.user/message.assistant/decision/tool.call/file.edit` 五类事件、保留 7 天、单条最长 1200 字符、脱敏开启；关闭后不再新增事件。
+- Batch 53：设置页行为采集卡片读取 `/v3/capture/events`，显示最近 5 条已脱敏采集日志（类型 + 摘要截断）；无事件时显示“暂无采集事件”。
 - Batch 49：当 tool/call 名称匹配 write/edit/patch/replace/create/delete/file/apply 且参数含 path/file_path/filePath/file 时，额外派生 `file.edit` 事件（仅记录工具名与路径，不记录文件内容；仍经脱敏/白名单）。工具参数若含未覆盖的敏感格式仍需谨慎启用。
 - 仍未完成：更细粒度 tool.call/decision/file.edit 等事件钩子、用户可见的采集日志 UI；当前默认关闭，不会自动采集。
 - Supermemory / mnemon 探测结论：Supermemory 本地 state.json 仅含会话同步元数据，不是记忆正文；mnemon 未见可直接读取的本地记忆文件。不得抓取凭据或绕过插件鉴权；后续通过其运行时接口只读接入。

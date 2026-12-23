@@ -26,7 +26,7 @@ import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
 import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter } from '../lib/unified-memory.js';
-import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule } from '../lib/rules.js';
+import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule, ensureWorkflowRules } from '../lib/rules.js';
 import { DEFAULT_CAPTURE_POLICY, ALLOWED_CAPTURE_EVENTS, createCapturePolicy, sanitizeText, sanitizeCaptureEvent, filterRetention } from '../lib/behavior-capture.js';
 import { getCapturePolicy, saveCapturePolicy, recordCaptureEvent, listCaptureEvents, purgeCaptureEvents } from '../lib/behavior-capture.js';
 import { extractTurnCaptureEvents } from '../lib/behavior-capture.js';
@@ -1903,6 +1903,23 @@ test('rules: durable rule memory and action gate', () => {
     assert.equal(checkActionGate(s, 'git.push', {}).allowed, true);
     assert.equal(deactivateRule(s, rule.id), true);
     assert.equal(listRules(s).filter((x) => x.active).length, 0);
+  } finally {
+    try { s.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('rules: ensureWorkflowRules seeds once and respects deactivation', () => {
+  const { s, dir } = tempStore();
+  try {
+    assert.equal(listRules(s).length, 0);
+    ensureWorkflowRules(s);
+    const rules = listRules(s);
+    assert.equal(rules.length, 1);
+    assert.ok(rules[0].text.includes('本地 git') && rules[0].text.includes('GitHub') && rules[0].text.includes('确认'));
+    assert.equal(deactivateRule(s, rules[0].id), true);
+    ensureWorkflowRules(s);
+    assert.equal(listRules(s).filter((r) => r.active !== false).length, 0);
   } finally {
     try { s.close(); } catch {}
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}

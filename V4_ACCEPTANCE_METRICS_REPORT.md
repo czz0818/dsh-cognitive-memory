@@ -21,10 +21,10 @@
 - 说明：overall 只是已测 2 维平均，覆盖不足，不能对外宣称 8 维完整达标。
 
 ## 3. 其它对齐能力当前状态
-- 自动化测试：92/92 通过（规则门禁、孤立事实召回、统一记忆适配器、跨会话基线、行为采集隐私）。
+- 自动化测试：99/99 通过（规则门禁、孤立事实召回、统一记忆/运行时桥接适配器、跨会话基线、行为采集隐私/存储/tool.call/file.edit、反馈 Brier/ECE、规则注入与采集钩子端到端集成）。
 - 统一记忆只读层：本插件 SQLite + memoir JSON 适配器已实现并有测试；Supermemory/mnemon 仅探测到本地元数据/无可读本地文件，尚未接入运行时只读接口。
 - 规则门禁：lib/rules.js 已实现，lib/index.js 已注入 rulesPromptBlock 并暴露 /v3/rules 系列 API；但需重启 DSH 后生效，实时库规则回填未做。
-- 行为采集：lib/behavior-capture.js 默认关闭、含事件白名单/脱敏/保留期策略与测试；尚未接入 DSH 真实事件钩子与持久化。
+- 行为采集：lib/behavior-capture.js 默认关闭、含事件白名单/脱敏/保留期策略与测试；已接入 turn-stopping（消息摘要/tool.call/file.edit 路径派生）与 pre-step（decision）钩子、持久化 capture_events，并在设置页提供开关与最近 5 条脱敏日志；实时库仍为关闭/0 数据。
 
 ## 4. 反馈采集入口（Batch 40 新增）
 - 新增 `GET/POST /v3/feedback`：POST 接收 `{decisionId?, outcome(0..1), confidence?, chosen?, note?}`，写入 feedback 表；不传 decisionId 时默认最新决策。
@@ -39,5 +39,5 @@
 - 开放域召回：建立真实跨会话用例集，避免仅依赖受控 fixture。
 
 ## 6. 提交与远端状态
-- 本地新增：test/acceptance-metrics.mjs、本报告、文档更新；本地提交见 git log（不推送 GitHub，等待用户重新登录并确认）。
-- 远端 main 上次确认：9a167be1da7a340822da0040a3473f649737f31c（Batch 35）；Batch 36/38/39 均仅在本地。
+- 用户确认“确认推送到 GitHub”后，GitHub main 已更新并复核为 `748b8b351545ce1653a7d5128e1f59d99e1fca18`（53 文件）；之后本地提交 `e6db388`、`2e3c0b3` 等仅本地，等待下一次里程碑确认再推 GitHub。
+- 用户工作流规则：完整版本主动提交/推送本地 git；对外发布里程碑先停下经用户确认后才可推 GitHub，未确认前绝不推 GitHub。

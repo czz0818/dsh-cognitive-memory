@@ -1,5 +1,13 @@
 # V3_PROGRESS
 
+- 2026-12-23 19:18：Batch 55 完成：新增 ensureWorkflowRules，在新库/未设置 rules_v1 的插件首次加载时写入“本地 git 主动提交/推送、GitHub 发布里程碑先经用户确认”规则到 rules_v1；已撤销后不会自动重加；新增测试，全套 100/100 通过；仅本地提交，不推 GitHub。
+
+- 2026-12-23 19:15：Batch 54 完成：更新验收报告与交接文档到最新状态（99/99 测试、GitHub 快照 748b8b35、行为采集开关/日志、本地未推提交 e6db388/2e3c0b3）；仅本地提交，不推 GitHub。
+
+- 2026-12-23 19:10：Batch 53 完成：设置页行为采集卡片新增最近 5 条采集日志展示（读取 /v3/capture/events，空态“暂无采集事件”）；node --check 与全套 99/99 通过；本地提交，不推 GitHub。
+
+- 2026-12-23 19:00：Batch 52 完成：按用户确认已将最新快照推送到 GitHub main `748b8b351545ce1653a7d5128e1f59d99e1fca18`（53 文件，tests 99/99）；更新 V4_HANDOFF.md 记录远端 sha、集成测试、实时 API 401 与剩余验收项；本地提交，不再推 GitHub。
+
 - 2026-12-23 18:48：Batch 51 完成：设置页新增行为采集开关卡片（默认关闭，通过 /v3/capture/policy 读写，展示允许事件数/保留天数/单条长度）；node --check lib/client.js 与全套 99/99 通过；用户已确认推送到 GitHub，且 gh auth 已恢复（account czz0818/keyring 正常）。
 
 - 2026-12-23 18:44：用户强调执行顺序：项目达到一定程度/形成完整版本时主动提交并推送本地 git；到达对外发布里程碑时先停下向用户确认，得到确认后才能推 GitHub，未确认前绝不推 GitHub。已将两条写入 lib/rules.js 的 rulesPromptBlock 与测试；全套 99/99 通过；源目标已恢复（revision 14）；仅本地提交，未推 GitHub；gh auth 仍 401（keyring invalid、state dir 沙箱不可写）。
