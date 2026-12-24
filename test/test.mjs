@@ -8,7 +8,7 @@ import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty, isOperationalFactRow } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall, evaluateLiveSafety } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
-import { apply } from '../lib/index.js';
+import { apply, buildHeartbeatUserMessage } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
 import { encryptBackup, decryptBackup } from '../lib/backup.js';
 import { scheduledBackup } from '../lib/backup-schedule.js';
@@ -26,7 +26,7 @@ import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autono
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
-import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter, createMnemonAdapter, createSupermemoryAdapter } from '../lib/unified-memory.js';
+import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter, createMnemonAdapter, createSupermemoryAdapter, createSupermemoryHttpAdapter } from '../lib/unified-memory.js';
 import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule, ensureWorkflowRules } from '../lib/rules.js';
 import { DEFAULT_CAPTURE_POLICY, ALLOWED_CAPTURE_EVENTS, createCapturePolicy, sanitizeText, sanitizeCaptureEvent, filterRetention } from '../lib/behavior-capture.js';
 import { getCapturePolicy, saveCapturePolicy, recordCaptureEvent, listCaptureEvents, purgeCaptureEvents } from '../lib/behavior-capture.js';
@@ -1904,6 +1904,40 @@ test('cross-session recall: 20-case baseline', () => {
   assert.deepEqual(failures, []);
   assert.ok(positiveHits / positiveTotal >= 0.9, 'positive recall ' + positiveHits + '/' + positiveTotal);
   assert.equal(privacyHits, privacyTotal);
+});
+
+test('unified memory: supermemory HTTP read-only bridge maps results without exposing key', async () => {
+  let captured = null;
+  const adapter = createSupermemoryHttpAdapter({
+    resolveKey: async () => 'sm_test_key',
+    baseUrl: 'https://api.supermemory.ai',
+    containerTag: 'dsh_personal',
+    fetchImpl: async (url, init) => { captured = { url, init }; return new Response(JSON.stringify({ results: [{ id: 'm1', memory: '用户喜欢红酒 | EN: likes wine [memory]', updatedAt: '2026-12-24T00:00:00Z', similarity: 0.88 }, { id: 'c1', kind: 'chunk', chunk: '片段内容', similarity: 0.7 }] }), { status: 200, headers: { 'content-type': 'application/json' } }); }
+  });
+  assert.equal(adapter.readOnly, true);
+  assert.equal(adapter.capabilities.write, false);
+  const src = await adapter.listSources();
+  assert.equal(src[0].available, true);
+  const r = await adapter.search('红酒', { limit: 5 });
+  assert.equal(captured.url, 'https://api.supermemory.ai/ns/dsh_personal/search');
+  assert.equal(JSON.parse(captured.init.body).query, '红酒');
+  assert.equal(captured.init.headers.authorization, 'Bearer sm_test_key');
+  assert.ok(r.items.some((x) => x.content.includes('用户喜欢红酒')));
+  assert.ok(r.items.some((x) => x.content.includes('片段内容')));
+  assert.ok(!JSON.stringify(r).includes('sm_test_key'));
+  const failAdapter = createSupermemoryHttpAdapter({ resolveKey: async () => 'sm_test_key', fetchImpl: async () => new Response('unauthorized', { status: 401 }) });
+  await assert.rejects(() => failAdapter.search('x'), /SUPERMEMORY_HTTP_401/);
+});
+
+test('V4 heartbeat: proactive user message includes required id and source', () => {
+  const m = buildHeartbeatUserMessage('提醒内容', 'msg-test-1');
+  assert.equal(m.id, 'msg-test-1');
+  assert.equal(m.role, 'user');
+  assert.deepEqual(m.content, [{ type: 'text', text: '提醒内容' }]);
+  assert.equal(m.source.kind, 'cognitive-memory');
+  assert.equal(m.source.form, 'heartbeat');
+  const m2 = buildHeartbeatUserMessage('提醒内容');
+  assert.ok(typeof m2.id === 'string' && m2.id.length >= 8);
 });
 
 test('unified memory: runtime read-only adapter bridge (Supermemory/mnemon future)', async () => {

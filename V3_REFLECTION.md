@@ -1,5 +1,9 @@
 # V3_REFLECTION
 
+- 2026-12-24 22:36：Supermemory 服务端只读桥接通过 DSH 凭据服务 `resolve('SUPERMEMORY_API_KEY')` 获取 key，不读本地文件、不打印/不返回 key；只调用 `/ns/<tag>/search` 只读接口；响应错误只报状态码，不回显响应体，避免误泄漏。默认 containerTag 从插件默认 `dsh_personal` 出发，baseURL 可用 env 覆盖；重启 DSH 后由 `/v3/unified/sources` 的 available 反映 key 是否可用。
+
+- 2026-12-24 22:06：DSH agent.followup 需要完整 UserMessage（必须带 id；参考 dsh-mnemon 的 {id,role:'user',source,content}）；缺 id 时抛错。心跳发送路径必须catch并写入audit proactive_failed，不能静默吞异常；否则等待队列保持waiting、proactive审计为0且难定位。
+
 - 2026-12-24 21:40：外部记忆接入先验证本机实际数据：mnemon 数据在 ~/.mnemon，工作区哈希=sha256(path.resolve(workspace))（工作区路径按其 path.resolve 结果做 sha256；当前项目哈希可用 32/64 位十六进制表示），读取 runtime/memories.json 与 documents/index.json 是可行的只读绑定；Supermemory 的本地 state.json 只有会话游标，云 API key 在 DSH 凭据库，插件路由需 owner 认证，不应擅自读 key 或绕过401；没有运行时 search 回调时必须显式标记不可用而非假装接入。统一服务 listSources 不要覆盖适配器显式 available:false。
 
 - 2026-12-24 20:35：召回候选不能只看激活度 topM：海量 [动作结果] 完成 等 tool/assistant 操作日志会靠 hashVec 弱相似+高 strength 挤占 adopted/seed 名额；应对操作日志在 retrieve 候选层用 isOperationalFactRow 过滤，并让 pprRecall 保证 seed 最高的节点进入结果（注意 pop 时不能把已经保证加入的 seed 再弹出，测试曾暴露）。sleep 摘要需归档而非无限增长，compaction 要保留最新500并归档旧行。

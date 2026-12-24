@@ -4,7 +4,7 @@
 - 仓库：`dsh-cognitive-memory`（本地分支 v3）
 - 本地最新提交：以 `git log --oneline -1` 为准（此前已推送快照含 `c24c960`；之后 `e6db388`、`2e3c0b3` 仅本地）
 - 远端 `main` 已确认：`748b8b351545ce1653a7d5128e1f59d99e1fca18`（2026-12-23 18:54 用户明确确认“确认推送到 GitHub”后推送；53 个文件）
-- 自动化测试：`node test/test.mjs` → **114/114 通过**
+- 自动化测试：`node test/test.mjs` → **116/116 通过**
 
 ## Git 说明
 - 本地 v3 分支保留完整提交历史；远端 main 通过 GitHub Git Data API 同步了最新源码/测试/文档快照（提交 `748b8b35`）。
@@ -18,6 +18,13 @@
 4. 反馈入口：`GET/POST /v3/feedback`，决策账本“有用/无用·需改进”按钮；单测证明写入反馈后 Brier/ECE 变为可计算。
 5. 高价值行为采集：`lib/behavior-capture.js` 默认关闭、事件白名单、脱敏、meta 白名单、截断、保留期；策略/事件本地持久化；turn-stopping 采集消息摘要 + `tool.call`（callId 去重、每轮最多 20）+ 文件工具参数派生 `file.edit`（仅路径），pre-step 采集 decision；settings 页有行为采集开关卡片与最近 5 条脱敏采集日志；API `/v3/capture/*`；集成测试验证脱敏入库。
 6. 端到端集成测试：验证 systemPrompt 注入规则段、recordRule 自定义规则可见、turn-stopping 采集脱敏事件写入 `capture_events`。
+
+## 2026-12-24 22:36 本地增量（Supermemory 只读桥接）
+- 用户授权服务端只读桥接：新增 `createSupermemoryHttpAdapter`，通过 DSH 凭据服务读取 `SUPERMEMORY_API_KEY`（不回显），只调 Supermemory 官方 `POST /ns/<tag>/search` 只读检索，结果映射为统一条目；`unifiedServiceFor` 已切换为真实桥接。
+- 新增测试，全套 **116/116 通过**。需重启 DSH 后生效；本地提交未推 GitHub。
+
+## 2026-12-24 22:06 本地增量（心跳修复）
+- 修复主动心跳跟进消息缺少 `id` 的问题：`lib/index.js` 新增 `buildHeartbeatUserMessage(text, id)`，`sendNow` 改用并记录 `proactive_failed` 审计；新增测试，全套 **115/115 通过**。需重启 DSH 后于次日 08:00–22:00 用真实提醒验证 proactive；仅本地提交。
 
 ## 2026-12-24 21:40 本地增量（P2 计划）
 - `lib/unified-memory.js` 新增 `createMnemonAdapter` 与 `createSupermemoryAdapter`；mnemon 只读读取 ~/.mnemon runtime memories + active documents（支持 workspace 哈希隔离）；supermemory 无运行时 search 回调时显式 available:false，不读凭据。
