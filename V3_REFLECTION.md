@@ -1,5 +1,9 @@
 # V3_REFLECTION
 
+- 2026-12-24 21:40：外部记忆接入先验证本机实际数据：mnemon 数据在 ~/.mnemon，工作区哈希=sha256(path.resolve(workspace))（本机工作区路径C:\Users\huawei\.dsh-qqbot\workspace→52fe4550...），读取 runtime/memories.json 与 documents/index.json 是可行的只读绑定；Supermemory 的本地 state.json 只有会话游标，云 API key 在 DSH 凭据库，插件路由需 owner 认证，不应擅自读 key 或绕过401；没有运行时 search 回调时必须显式标记不可用而非假装接入。统一服务 listSources 不要覆盖适配器显式 available:false。
+
+- 2026-12-24 20:35：召回候选不能只看激活度 topM：海量 [动作结果] 完成 等 tool/assistant 操作日志会靠 hashVec 弱相似+高 strength 挤占 adopted/seed 名额；应对操作日志在 retrieve 候选层用 isOperationalFactRow 过滤，并让 pprRecall 保证 seed 最高的节点进入结果（注意 pop 时不能把已经保证加入的 seed 再弹出，测试曾暴露）。sleep 摘要需归档而非无限增长，compaction 要保留最新500并归档旧行。
+
 - 2026-12-24 19:10：衰减函数必须是“自上次更新以来的增量”，不能每次用 now-last_accessed_at 去作用在已经衰减过的 strength 上；否则定时任务频率会指数放大衰减。tickSomas 需更新衰减锚点（updated_at）并用max(last_accessed_at, updated_at, created_at)。误忘恢复需区分显式 forget_log：只恢复无日志的自动遗忘 somas。
 
 - 2026-12-23 23:58：全库回滚演练用隔离临时副本+只读实时库快照完成（52表计数一致、integrity ok、模拟删5行后恢复），证明SQLite文件级快照可恢复完整数据；同时发现 /backup 的JSON快照只覆盖部分业务表，不能当全库备份，用户文档需要明确。

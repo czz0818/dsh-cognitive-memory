@@ -4,7 +4,7 @@
 - 仓库：`dsh-cognitive-memory`（本地分支 v3）
 - 本地最新提交：以 `git log --oneline -1` 为准（此前已推送快照含 `c24c960`；之后 `e6db388`、`2e3c0b3` 仅本地）
 - 远端 `main` 已确认：`748b8b351545ce1653a7d5128e1f59d99e1fca18`（2026-12-23 18:54 用户明确确认“确认推送到 GitHub”后推送；53 个文件）
-- 自动化测试：`node test/test.mjs` → **109/109 通过**
+- 自动化测试：`node test/test.mjs` → **114/114 通过**
 
 ## Git 说明
 - 本地 v3 分支保留完整提交历史；远端 main 通过 GitHub Git Data API 同步了最新源码/测试/文档快照（提交 `748b8b35`）。
@@ -18,6 +18,17 @@
 4. 反馈入口：`GET/POST /v3/feedback`，决策账本“有用/无用·需改进”按钮；单测证明写入反馈后 Brier/ECE 变为可计算。
 5. 高价值行为采集：`lib/behavior-capture.js` 默认关闭、事件白名单、脱敏、meta 白名单、截断、保留期；策略/事件本地持久化；turn-stopping 采集消息摘要 + `tool.call`（callId 去重、每轮最多 20）+ 文件工具参数派生 `file.edit`（仅路径），pre-step 采集 decision；settings 页有行为采集开关卡片与最近 5 条脱敏采集日志；API `/v3/capture/*`；集成测试验证脱敏入库。
 6. 端到端集成测试：验证 systemPrompt 注入规则段、recordRule 自定义规则可见、turn-stopping 采集脱敏事件写入 `capture_events`。
+
+## 2026-12-24 21:40 本地增量（P2 计划）
+- `lib/unified-memory.js` 新增 `createMnemonAdapter` 与 `createSupermemoryAdapter`；mnemon 只读读取 ~/.mnemon runtime memories + active documents（支持 workspace 哈希隔离）；supermemory 无运行时 search 回调时显式 available:false，不读凭据。
+- `lib/index.js` 新增只读 `GET /v3/unified/sources` 与 `POST /v3/unified/search`（需 x-cognitive-memory:1）；unified service 保留 available:false。
+- 新增 2 个测试，全套 **114/114 通过**；实时只读验证：mnemon 搜索 PowerShell=2（fact+note）、DSH=5；unified partialSources=['supermemory']。
+- 新增 `V4_PRODUCTION_ROLLBACK_RUNBOOK.md`（生产全库回滚维护窗口步骤，未执行）。需重启 DSH 加载；仅本地提交，未推 GitHub。
+
+## 2026-12-24 20:35 本地增量（P0 计划）
+- sleep 摘要归档：`store.js` 新增 `sleep_summaries_archive` 与 `compactSleepSummaries(keep=500)`；`sleep.js` 写摘要后与 `index.js` 启动时调用，避免 `sleep_summaries_over_500` 警告。
+- 召回修复：`core.js` 的 `isOperationalFactRow` 过滤 tool/assistant 操作日志候选；`experience.js` `pprRecall` 保证最高 seed 节点进入结果。
+- 测试 **112/112 通过**；实时只读验证 claim#5、fact#5995 均被 adopted；live快照副本 sleep compact 516→500（归档16）。需重启DSH加载代码；仅本地提交，未推GitHub。
 
 ## 2026-12-24 19:10 本地增量（含修复）
 - 修复 tickSomas 重复衰减 over-decay bug：衰减锚点改为 max(last_accessed_at, updated_at, created_at)，按增量衰减；sleep 每30分钟/每轮触发不再指数放大。

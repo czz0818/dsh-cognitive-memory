@@ -1,6 +1,7 @@
 # V4 统一记忆只读接入层 · 设计稿（P1）
 
 - 日期：2026-12-22
+- 实现状态（Batch 64，2026-12-24 21:40）：mnemon 本地只读适配已落地：`createMnemonAdapter({ dataDir, workspace })` 读 `~/.mnemon/runtime/memories.json`、`workspaces/<sha256(path.resolve(workspace))>/runtime/memories.json`、`documents/index.json` + active 文档；Supermemory 仅提供运行时 search 回调桥接（`createSupermemoryAdapter({search})`），未提供时显式 available:false / RUNTIME_BRIDGE_UNAVAILABLE；本地 state.json 仅会话元数据，插件路由 `/api/dsh-supermemory.*` 需 owner 认证，不读取 key/不绕过 401。插件新增只读 `GET /v3/unified/sources` 与 `POST /v3/unified/search`（POST 需 X-Cognitive-Memory:1），owner 鉴权沿用现有 BASE 路由。测试 114/114 通过；实时只读验证 mnemon PowerShell=2/fact+note、DSH=5；unified partialSources=['supermemory']。生产全库回滚 runbook 见 V4_PRODUCTION_ROLLBACK_RUNBOOK.md，尚未执行。
 - 实现状态（Batch 32）：已实现 `lib/unified-memory.js` 的本插件 SQLite 只读适配器与统一查询服务；支持 claims/facts/commitments/notebook 统一条目、来源/时间/权限过滤、去重、key 冲突标记、单源失败与超时隔离；`node test/test.mjs` 87/87 通过；实时库只读冒烟通过（未写入）。
 - 实现状态（Batch 44）：新增 `createRuntimeMemoryAdapter({ name, search, get?, sources? })` 只读运行时桥接适配器，为 Supermemory/mnemon 未来通过运行时函数接入做准备（不读取凭据、不绕过鉴权）；测试 95/95 通过。实时库只读检查：capture_events 表 0、rules_v1=0、capturePolicy=0、feedback=0、pruneAudit=23；说明行为采集与反馈仍默认关闭/无数据，自动剪枝持续运行。
 - 实现状态（Batch 38）：探测确认 Supermemory 本地 `dsh-supermemory/state.json` 仅含会话同步元数据（version/sessions/pending/workspaces），不是记忆正文；mnemon 未发现可直接读取的本地记忆文件；不抓取凭据/不绕过插件鉴权，后续通过运行时只读接口接入。新增 `lib/behavior-capture.js` 与 `V4_BEHAVIOR_CAPTURE.md`（默认关闭、事件白名单、脱敏、meta 白名单、保留期过滤）；测试 92/92 通过。

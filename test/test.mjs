@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { CognitiveStore } from '../lib/store.js';
-import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty } from '../lib/core.js';
+import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty, isOperationalFactRow } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall, evaluateLiveSafety } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
 import { apply } from '../lib/index.js';
@@ -25,7 +26,7 @@ import { runSelfTime, recordConsequence, getSelfMetaMemory } from '../lib/autono
 import { proposeCollectiveV3, decideCollectiveV3, collectiveStats } from '../lib/collective.js';
 import { generateSpontaneousCandidates, generateOpportunityCandidates, reevaluateStandby } from '../lib/dmn.js';
 import { runSleepCore } from '../lib/sleep.js';
-import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter } from '../lib/unified-memory.js';
+import { createUnifiedMemoryService, createCognitiveMemoryAdapter, createMemoirAdapter, createRuntimeMemoryAdapter, createMnemonAdapter, createSupermemoryAdapter } from '../lib/unified-memory.js';
 import { recordRule, listRules, matchingRules, checkActionGate, rulesPromptBlock, deactivateRule, ensureWorkflowRules } from '../lib/rules.js';
 import { DEFAULT_CAPTURE_POLICY, ALLOWED_CAPTURE_EVENTS, createCapturePolicy, sanitizeText, sanitizeCaptureEvent, filterRetention } from '../lib/behavior-capture.js';
 import { getCapturePolicy, saveCapturePolicy, recordCaptureEvent, listCaptureEvents, purgeCaptureEvents } from '../lib/behavior-capture.js';
@@ -1171,6 +1172,19 @@ test('V3 P0 experience: repeated tickSomas is time-additive and does not mass-fo
   assert.ok(Math.abs(after.current_strength - expected) < 0.03, 'strength=' + after.current_strength + ' expected=' + expected);
 });
 
+test('V3 P0 experience: pprRecall keeps exact-match seed among connected noise', () => {
+  const { s, dir } = tempStore();
+  try {
+    const now = Date.now();
+    const noise = [];
+    for (let i = 0; i < 12; i++) noise.push(createSoma(s, { summary: '[动作结果] 完成 无关噪声' + i, createdAt: now, currentStrength: 0.85, stability: 0.5 }));
+    for (let i = 1; i < noise.length; i++) addTunnel(s, noise[i].id, noise[i - 1].id, 'semantic', 0.9, { now });
+    const exact = createSoma(s, { summary: '独有暗号：蓝色鲸鱼在午夜出现', createdAt: now, currentStrength: 0.3, stability: 0.5 });
+    const list = pprRecall(s, '独有暗号：蓝色鲸鱼在午夜出现', { topM: 8 });
+    assert.ok(list.some((x) => x.id === exact.id), JSON.stringify(list.map((x) => x.id)));
+  } finally { try { s.close(); } catch {} try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+});
+
 test('V3 P0 experience: PPR recall follows tunnels, side inhibition reduces rival, recall strengthens', () => {
   const { s } = tempStore();
   const a = createSoma(s, { summary: '用户最喜欢的咖啡是冰美式', createdAt: Date.now(), currentStrength: 0.9, stability: 0.5 });
@@ -1664,6 +1678,28 @@ test('V3 P3 stress smoke: 80 somas brainmap LODs, hypergraph, retrieve within bu
   assert.ok(dt < 3000, 'graph workload too slow: ' + dt + 'ms');
 });
 
+test('V3 P0 retrieval: operational tool log facts are recognized', () => {
+  assert.equal(isOperationalFactRow({ source_type: 'tool', content: '[动作结果] 完成' }), true);
+  assert.equal(isOperationalFactRow({ source_type: 'assistant', content: '[动作] run_code x' }), true);
+  assert.equal(isOperationalFactRow({ source_type: 'user', content: '[动作结果] 完成' }), false);
+  assert.equal(isOperationalFactRow({ source_type: 'tool', content: '项目参数 X=1' }), false);
+});
+
+test('V3 P1 capacity: sleep summaries compact to archive beyond limit', () => {
+  const { s, dir } = tempStore();
+  try {
+    const now = Date.now();
+    for (let i = 0; i < 505; i++) s.run("INSERT INTO sleep_summaries(period_start, period_end, trigger, summary, version, created_at, meta_json) VALUES(?,?,?,?,?,?,?)", [now - 1000, now, 'test', 's' + i, 1, now + i, '{}']);
+    const r = s.compactSleepSummaries(500);
+    assert.equal(r.archived, 5);
+    assert.equal(s.get("SELECT COUNT(*) n FROM sleep_summaries", []).n, 500);
+    assert.equal(s.get("SELECT COUNT(*) n FROM sleep_summaries_archive", []).n, 5);
+    assert.equal(s.get("SELECT COUNT(*) n FROM sleep_summaries WHERE summary='s0'", []).n, 0);
+    assert.equal(s.get("SELECT COUNT(*) n FROM sleep_summaries_archive WHERE summary='s0'", []).n, 1);
+    assert.equal(s.get("SELECT COUNT(*) n FROM sleep_summaries WHERE summary='s504'", []).n, 1);
+  } finally { try { s.close(); } catch {} try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+});
+
 test('V3 P3 capacity: tunnel pruning caps per-soma/global and removes forgotten edges', () => {
   const { s } = tempStore();
   const now = Date.now();
@@ -1888,6 +1924,53 @@ test('unified memory: runtime read-only adapter bridge (Supermemory/mnemon futur
   const svc = createUnifiedMemoryService([adapter]);
   const res = await svc.search('咖啡');
   assert.ok(res.items.some((x) => x.source === 'supermemory-bridge'));
+});
+
+test('unified memory: mnemon local adapter reads runtime memories and documents read-only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mnemon-'));
+  try {
+    const mn = path.join(dir, 'mnemon'); const ws = path.join(dir, 'ws');
+    fs.mkdirSync(path.join(mn, 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(mn, 'documents', 'active'), { recursive: true });
+    fs.mkdirSync(ws, { recursive: true });
+    fs.writeFileSync(path.join(mn, 'runtime', 'memories.json'), JSON.stringify({ version: 1, entries: [{ content: '用户喜欢白饭', created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-24T00:00:00Z', target: 'memory', importance: 'normal' }] }));
+    const wsh = createHash('sha256').update(path.resolve(ws)).digest('hex');
+    const wdir = path.join(mn, 'workspaces', wsh);
+    fs.mkdirSync(path.join(wdir, 'runtime'), { recursive: true });
+    fs.writeFileSync(path.join(wdir, 'runtime', 'memories.json'), JSON.stringify({ version: 1, entries: [{ content: '项目代号蓝色鲸鱼', created_at: '2026-12-20T00:00:00Z', target: 'memory' }] }));
+    fs.writeFileSync(path.join(mn, 'documents', 'active', 'doc1.md'), '# Doc\n只在本地读取的文档内容');
+    fs.writeFileSync(path.join(mn, 'documents', 'index.json'), JSON.stringify({ version: 1, documents: [{ id: 'doc1', title: '本地文档', description: '说明', status: 'active', filename: 'doc1.md', relativePath: 'documents/active/doc1.md', updatedAt: '2026-12-24T00:00:00Z' }] }));
+    const a = createMnemonAdapter({ dataDir: mn, workspace: ws });
+    assert.equal(a.readOnly, true);
+    assert.equal(a.capabilities.write, false);
+    const r1 = await a.search('白饭', { limit: 5 });
+    assert.ok(r1.items.some((x) => x.content.includes('白饭')));
+    const r2 = await a.search('蓝色鲸鱼', { limit: 5 });
+    assert.ok(r2.items.some((x) => x.content.includes('蓝色鲸鱼')));
+    const r3 = await a.search('本地读取', { limit: 5 });
+    assert.ok(r3.items.some((x) => x.kind === 'note'));
+    const got = await a.get(r1.items[0].id);
+    assert.ok(got && got.id === r1.items[0].id);
+    const svc = createUnifiedMemoryService([a], { timeoutMs: 500 });
+    const sr = await svc.search('白饭', { limit: 5 });
+    assert.ok(sr.items.some((x) => x.content.includes('白饭')));
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+});
+
+test('unified memory: supermemory adapter requires runtime bridge and degrades honestly', async () => {
+  const a = createSupermemoryAdapter();
+  const ls = await a.listSources();
+  assert.equal(ls[0].available, false);
+  assert.equal(a.capabilities.write, false);
+  const svc = createUnifiedMemoryService([a], { timeoutMs: 500 });
+  const srcs = await svc.listSources();
+  assert.equal(srcs[0].available, false);
+  const r = await svc.search('测试', { limit: 5 });
+  assert.ok(r.partialSources.includes('supermemory'));
+  assert.ok(r.errors.some((e) => /RUNTIME_BRIDGE_UNAVAILABLE/.test(e.error)));
+  const bridged = createSupermemoryAdapter({ async search() { return { items: [{ id: 'sm:1', kind: 'fact', title: '桥接', content: '桥接内容' }] }; } });
+  const r2 = await bridged.search('桥接');
+  assert.equal(r2.items.length, 1);
 });
 
 test('retrieval: isolated fact without claim is adopted via PPR', () => {
