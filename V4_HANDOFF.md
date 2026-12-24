@@ -4,7 +4,7 @@
 - 仓库：`dsh-cognitive-memory`（本地分支 v3）
 - 本地最新提交：以 `git log --oneline -1` 为准（此前已推送快照含 `c24c960`；之后 `e6db388`、`2e3c0b3` 仅本地）
 - 远端 `main` 已确认：`748b8b351545ce1653a7d5128e1f59d99e1fca18`（2026-12-23 18:54 用户明确确认“确认推送到 GitHub”后推送；53 个文件）
-- 自动化测试：`node test/test.mjs` → **107/107 通过**
+- 自动化测试：`node test/test.mjs` → **109/109 通过**
 
 ## Git 说明
 - 本地 v3 分支保留完整提交历史；远端 main 通过 GitHub Git Data API 同步了最新源码/测试/文档快照（提交 `748b8b35`）。
@@ -18,6 +18,15 @@
 4. 反馈入口：`GET/POST /v3/feedback`，决策账本“有用/无用·需改进”按钮；单测证明写入反馈后 Brier/ECE 变为可计算。
 5. 高价值行为采集：`lib/behavior-capture.js` 默认关闭、事件白名单、脱敏、meta 白名单、截断、保留期；策略/事件本地持久化；turn-stopping 采集消息摘要 + `tool.call`（callId 去重、每轮最多 20）+ 文件工具参数派生 `file.edit`（仅路径），pre-step 采集 decision；settings 页有行为采集开关卡片与最近 5 条脱敏采集日志；API `/v3/capture/*`；集成测试验证脱敏入库。
 6. 端到端集成测试：验证 systemPrompt 注入规则段、recordRule 自定义规则可见、turn-stopping 采集脱敏事件写入 `capture_events`。
+
+## 2026-12-24 19:10 本地增量（含修复）
+- 修复 tickSomas 重复衰减 over-decay bug：衰减锚点改为 max(last_accessed_at, updated_at, created_at)，按增量衰减；sleep 每30分钟/每轮触发不再指数放大。
+- 新增一次性修复 `repairAutoForgottenSomas(store, {now})`：恢复无 forget_log 的自动遗忘 somas（保留显式 forgetting/floor_protected），插件启动按 settings `somaDecayRepairV1` 只跑一次。
+- 新增回归测试，全套 **109/109 通过**；实时库只读临时副本演练：restored 6155、active 6267、重复 tick 不再 forgotten、召回自检 17/20=0.85。需重启 DSH 后 live 自动修复。
+
+## 2026-12-23 23:58 本地增量（未推 GitHub）
+- 新增 `test/rollback-drill-readonly.mjs`，隔离全库回滚演练通过：live只读快照→临时snapshot→模拟删5条决策→恢复到新DB→52表计数一致、integrity ok、决策359条恢复，live DB全程只读未改。
+- 发现：`/backup` 的 JSON 仅备份 claims/evidence/traits/facts 等子集，不是完整52表SQLite备份；完整回滚需文件级/VACUUM快照，生产恢复仍需维护窗口。
 
 ## 2026-12-23 23:35 本地增量（未推 GitHub）
 - 新增 live anti-false 自检：`evaluateLiveSafety` 探针检查 stale/deprecated claims/facts 是否被 `retrieve(historical:false)` 误采信；存 settings `liveSafetyEval`；`computeMetrics` 合并 `stale_contamination_rate/safety_cases/safety_contaminated`；新增 `GET/POST /v3/eval/safety`；刷新 8 维流程改为 recall → safety → eight；口径行显示防污染探针。

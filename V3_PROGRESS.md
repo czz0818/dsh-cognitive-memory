@@ -1,5 +1,9 @@
 # V3_PROGRESS
 
+- 2026-12-24 19:10：Batch 62 修复实时召回坍塌根因：tickSomas 之前用 now - last_accessed_at 反复对已衰减 strength 再套整段衰减，sleep 每30分钟重复调用导致 over-decay，somas 6154/6246 被误标 forgotten（forget_log 无记录）；已改为衰减锚点取 max(last_accessed_at, updated_at, created_at) 并增量衰减；新增一次性修复 repairAutoForgottenSomas（恢复无 forget_log 的 auto-forgotten somas，保留用户/显式 forgetting）并在插件启动按 setting somaDecayRepairV1 执行；新增2个回归测试，全套 109/109 通过。用实时库只读快照临时副本演练：restored 6155，active 6267，重复 tick 不再 forgotten，召回自检回到17/20=0.85。需重启DSH加载代码后 live 自动修复；仅本地提交+同步 GitHub（用户已确认）。
+
+- 2026-12-23 23:58：Batch 61 完成全库回滚演练（隔离副本）：新增 test/rollback-drill-readonly.mjs；对实时库只读连接执行 VACUUM INTO 生成临时快照，校验 PRAGMA integrity_check=ok，复制后模拟丢失5条决策（359→354），再从快照恢复到新DB并逐表核对52张表计数、核实决策359条恢复且integrity ok，diffTables=[]；实时DB全程只读未改动。发现并记录：插件 /backup JSON 仅备份 claims/facts/traits/evidence等子集，不是全部52张表的完整SQLite备份；全库回滚需SQLite文件级快照/VACUUM INTO（生产切换仍需维护窗口）。脚本通过；仅本地提交，未推GitHub。
+
 - 2026-12-23 23:35：Batch 60 完成：新增 evaluateLiveSafety(store, retrieveFn, opts) 对实时库 deprecated/invalidated/superseded 或 invalid_at 非空的 claims/facts 构造探针，检查 retrieve(historical:false) 是否误采信旧记忆；返回 cases/contaminated/stale_contamination_rate/failures/evaluatedAt；存 settings liveSafetyEval；computeMetrics合并 stale_contamination_rate/safety_cases/safety_contaminated/safety_evaluated_at；evaluateEightDimensions 的 anti_false 可由该真实探针测量；新增 GET/POST /v3/eval/safety；刷新8维流程为 recall → safety → eight，UI口径行显示防污染探针数量/污染数；新增测试，全套 107/107 通过。用新代码只读shim在实时库跑：cases=2（2条stale claims）、contaminated=0、stale_contamination_rate=0；重启DSH后刷新8维，预计 anti_false=1.0、实测覆盖升至5/8（accuracy/anti_false/calibration/stability/efficiency），proactive/correction/autonomy仍未测。仅本地提交，未推GitHub（远端main仍de141c221102ba99b3f89c397000be9cbeedbd4f）。
 
 - 2026-12-23 23:20：继续修剩余召回失败：evaluateLiveRecall 命中判定增加“同一内容的 fact 被采信也算召回”（库内存在多条内容相同的历史 fact，如“继续”），仍要求归一化文本精确相等，不做模糊匹配；新增测试，全套 106/106 通过。新代码只读shim跑实时库：20条召回自检 hits=19 (0.95)，claim 3/3、fact 16/17；唯一剩余失败是“可以了，请继续”（检索采信了内容为“继续”的旧记忆，未命中该条完整短句），保留如实记录。仅本地提交，未推GitHub。

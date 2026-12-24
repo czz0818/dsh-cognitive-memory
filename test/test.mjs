@@ -15,7 +15,7 @@ import { importSnapshot, exportSyncSnapshot } from '../lib/transfer.js';
 import { generateImprovementProposals, applyImprovementProposal, rejectImprovementProposal } from '../lib/improve.js';
 import { runSeedSuite } from '../lib/seed-suite.js';
 import { getNeuromodState, tickNeuromod, neuromodSummary, neuromodBias, noteUserActivity, resetNeuromod, setNeuromodPaused, NEUROMOD_DEFAULTS, recordStateSnapshot } from '../lib/neuromod.js';
-import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel, forgetSoma, restoreSoma, pruneTunnels } from '../lib/experience.js';
+import { createSoma, createSomaFromFact, getSoma, tickSomas, pprRecall, recallWithPath, backfillSomas, somaStats, decayScore, addTunnel, forgetSoma, restoreSoma, pruneTunnels, repairAutoForgottenSomas } from '../lib/experience.js';
 import { getCapacityStats } from '../lib/capacity.js';
 import { computeUtility, createCandidate, getCandidate, runCompetition, issueTicket, getTicket, executeTicket, listTickets } from '../lib/actions.js';
 import { getProjectionState, getBrainmap, getRecallChip, getSelfSummary, getHypergraph } from '../lib/projection.js';
@@ -1160,6 +1160,17 @@ test('V3 P0 experience: FSRS-like decay to dormant, protected stays active above
   assert.ok(ds.strength < 1 && ds.strength >= 0.05);
 });
 
+test('V3 P0 experience: repeated tickSomas is time-additive and does not mass-forget', () => {
+  const { s } = tempStore();
+  const t0 = Date.now() - 12 * 3600000;
+  const soma = createSoma(s, { summary: '重复衰减回归样本', createdAt: t0, currentStrength: 0.85, stability: 0.5 });
+  for (let i = 1; i <= 24; i++) tickSomas(s, t0 + i * 30 * 60000, { limit: 100 });
+  const after = getSoma(s, soma.id);
+  const expected = decayScore(0.85, 0.5, 0.5, 0.05, false).strength;
+  assert.equal(after.status, 'active');
+  assert.ok(Math.abs(after.current_strength - expected) < 0.03, 'strength=' + after.current_strength + ' expected=' + expected);
+});
+
 test('V3 P0 experience: PPR recall follows tunnels, side inhibition reduces rival, recall strengthens', () => {
   const { s } = tempStore();
   const a = createSoma(s, { summary: '用户最喜欢的咖啡是冰美式', createdAt: Date.now(), currentStrength: 0.9, stability: 0.5 });
@@ -1396,6 +1407,22 @@ test('V3 P1 seed suite A/B: gated retrieval false injection not worse than naive
   assert.ok(r.ab && typeof r.ab.baseline_false_injection_rate === 'number' && typeof r.ab.gate_false_injection_rate === 'number');
   assert.ok(r.ab.gate_false_injection_rate <= r.ab.baseline_false_injection_rate);
   assert.ok(r.ab.gate_recall >= r.ab.baseline_recall - 1e-9);
+});
+
+test('V3 P2 forgetting lifecycle: repair restores auto-forgotten somas but not logged ones', () => {
+  const { s } = tempStore();
+  const now = Date.now();
+  const auto = createSoma(s, { summary: '被衰减bug误忘的普通记忆', createdAt: now - 86400000, currentStrength: 0.1 });
+  s.run("UPDATE somas SET status = 'forgotten', updated_at = ? WHERE id = ?", [now, auto.id]);
+  const manual = createSoma(s, { summary: '用户主动忘记的普通记忆', createdAt: now - 86400000, currentStrength: 0.1 });
+  s.run("UPDATE somas SET status = 'forgotten', updated_at = ? WHERE id = ?", [now, manual.id]);
+  s.logForget('soma', manual.id, 'forget', 'user_forget', 'user', '{}');
+  const rep = repairAutoForgottenSomas(s, { now });
+  assert.equal(rep.restored, 1);
+  assert.equal(rep.skipped, 1);
+  assert.equal(getSoma(s, auto.id).status, 'active');
+  assert.ok(getSoma(s, auto.id).current_strength >= 0.3);
+  assert.equal(getSoma(s, manual.id).status, 'forgotten');
 });
 
 test('V3 P2 forgetting lifecycle: dormant->forgotten, floor protected, tombstone/restore soma/fact/claim', () => {
