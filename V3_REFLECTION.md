@@ -1,5 +1,7 @@
 # V3_REFLECTION
 
+- 2026-12-25 20:04：DSH 0.2.3 的 ctx.agents 文档列出 get/list，roots() 并非稳定 API；心跳找主 agent 应用 agents.list()（兼容 roots()）。另：心跳在无活跃主 agent（candidates=0）时无法投递，应写 proactive_failed 并可考虑 agents.resume 或延后重试；不能只加 UserMessage.id。
+
 - 2026-12-24 22:36：Supermemory 服务端只读桥接通过 DSH 凭据服务 `resolve('SUPERMEMORY_API_KEY')` 获取 key，不读本地文件、不打印/不返回 key；只调用 `/ns/<tag>/search` 只读接口；响应错误只报状态码，不回显响应体，避免误泄漏。默认 containerTag 从插件默认 `dsh_personal` 出发，baseURL 可用 env 覆盖；重启 DSH 后由 `/v3/unified/sources` 的 available 反映 key 是否可用。
 
 - 2026-12-24 22:06：DSH agent.followup 需要完整 UserMessage（必须带 id；参考 dsh-mnemon 的 {id,role:'user',source,content}）；缺 id 时抛错。心跳发送路径必须catch并写入audit proactive_failed，不能静默吞异常；否则等待队列保持waiting、proactive审计为0且难定位。

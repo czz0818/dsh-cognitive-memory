@@ -8,7 +8,7 @@ import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty, isOperationalFactRow } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall, evaluateLiveSafety } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
-import { apply, buildHeartbeatUserMessage } from '../lib/index.js';
+import { apply, buildHeartbeatUserMessage, pickHeartbeatAgent } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
 import { encryptBackup, decryptBackup } from '../lib/backup.js';
 import { scheduledBackup } from '../lib/backup-schedule.js';
@@ -1938,6 +1938,15 @@ test('V4 heartbeat: proactive user message includes required id and source', () 
   assert.equal(m.source.form, 'heartbeat');
   const m2 = buildHeartbeatUserMessage('提醒内容');
   assert.ok(typeof m2.id === 'string' && m2.id.length >= 8);
+});
+
+test('V4 heartbeat: picks root main agent from list() or roots()', () => {
+  const mk = (id, parentSession) => ({ session: { id, header: { id, parentSession } }, followup() {} });
+  const root = mk('root-main', undefined);
+  const sub = mk('sub-main', 'root-main');
+  assert.equal(pickHeartbeatAgent({ list: () => [sub, root] }), root);
+  assert.equal(pickHeartbeatAgent({ roots: () => [root] }), root);
+  assert.equal(pickHeartbeatAgent({ list: () => [sub] }), null);
 });
 
 test('unified memory: runtime read-only adapter bridge (Supermemory/mnemon future)', async () => {

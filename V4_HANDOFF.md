@@ -4,7 +4,7 @@
 - 仓库：`dsh-cognitive-memory`（本地分支 v3）
 - 本地最新提交：以 `git log --oneline -1` 为准（此前已推送快照含 `c24c960`；之后 `e6db388`、`2e3c0b3` 仅本地）
 - 远端 `main` 已确认：`748b8b351545ce1653a7d5128e1f59d99e1fca18`（2026-12-23 18:54 用户明确确认“确认推送到 GitHub”后推送；53 个文件）
-- 自动化测试：`node test/test.mjs` → **116/116 通过**
+- 自动化测试：`node test/test.mjs` → **117/117 通过**
 
 ## Git 说明
 - 本地 v3 分支保留完整提交历史；远端 main 通过 GitHub Git Data API 同步了最新源码/测试/文档快照（提交 `748b8b35`）。
@@ -18,6 +18,10 @@
 4. 反馈入口：`GET/POST /v3/feedback`，决策账本“有用/无用·需改进”按钮；单测证明写入反馈后 Brier/ECE 变为可计算。
 5. 高价值行为采集：`lib/behavior-capture.js` 默认关闭、事件白名单、脱敏、meta 白名单、截断、保留期；策略/事件本地持久化；turn-stopping 采集消息摘要 + `tool.call`（callId 去重、每轮最多 20）+ 文件工具参数派生 `file.edit`（仅路径），pre-step 采集 decision；settings 页有行为采集开关卡片与最近 5 条脱敏采集日志；API `/v3/capture/*`；集成测试验证脱敏入库。
 6. 端到端集成测试：验证 systemPrompt 注入规则段、recordRule 自定义规则可见、turn-stopping 采集脱敏事件写入 `capture_events`。
+
+## 2026-12-25 20:04 本地增量（心跳 agent 发现修复）
+- `lib/index.js` 新增 `pickHeartbeatAgent(agents)`，用 `agents.list()`（兼容 `roots()`）选 root/main agent；未找到时审计 `proactive_failed(NO_MAIN_AGENT)`。
+- 测试 **117/117 通过**；实时验证 20:03:14 产生 `proactive_sent`，wait_queue id2（喝水提醒）变 done；20:01:50 曾因 candidates=0 失败。仅本地提交，未推 GitHub。
 
 ## 2026-12-24 22:36 本地增量（Supermemory 只读桥接）
 - 用户授权服务端只读桥接：新增 `createSupermemoryHttpAdapter`，通过 DSH 凭据服务读取 `SUPERMEMORY_API_KEY`（不回显），只调 Supermemory 官方 `POST /ns/<tag>/search` 只读检索，结果映射为统一条目；`unifiedServiceFor` 已切换为真实桥接。
