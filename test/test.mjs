@@ -8,7 +8,7 @@ import { CognitiveStore } from '../lib/store.js';
 import { classifyIntent, retrieve, runTurnPipeline, cognitiveRoute, threeRoles, countermeasureEvaluate, reviewScenario, expressionGate, correctionGate, anchorDriftCheck, dropEvidenceSection, calibrationBias, selfAssess, waitConditionMet, computeNovelty, isOperationalFactRow } from '../lib/core.js';
 import { computeMetrics, evaluateSuite, evaluateSymmetricSuite, evaluateEightDimensions, evaluateLiveRecall, evaluateLiveSafety } from '../lib/eval.js';
 import { extractClaims, extractCommitments, parseDue, tokens, hashVec, cosine } from '../lib/text.js';
-import { apply, buildHeartbeatUserMessage, pickHeartbeatAgent } from '../lib/index.js';
+import { apply, buildHeartbeatUserMessage, pickHeartbeatAgent, ensureHeartbeatAgent } from '../lib/index.js';
 import { distillTraits, backfillClaimsFromFacts } from '../lib/distill.js';
 import { encryptBackup, decryptBackup } from '../lib/backup.js';
 import { scheduledBackup } from '../lib/backup-schedule.js';
@@ -1938,6 +1938,17 @@ test('V4 heartbeat: proactive user message includes required id and source', () 
   assert.equal(m.source.form, 'heartbeat');
   const m2 = buildHeartbeatUserMessage('提醒内容');
   assert.ok(typeof m2.id === 'string' && m2.id.length >= 8);
+});
+
+test('V4 heartbeat: resumes idle main session via sessionController and reports failures', async () => {
+  const resumed = { session: { id: 'main-session', header: { id: 'main-session', parentSession: undefined } }, followup() {} };
+  let called = 0;
+  const ok = await ensureHeartbeatAgent({ list: () => [] }, { resolveAgent: async (sid) => { called++; assert.equal(sid, 'main-session'); return { agent: resumed }; } }, 'main-session');
+  assert.equal(ok.agent, resumed); assert.equal(ok.resumed, true); assert.equal(called, 1);
+  const fail = await ensureHeartbeatAgent({ list: () => [] }, { resolveAgent: async () => ({ error: { message: 'session/writer-held' } }) }, 'main-session');
+  assert.equal(fail.agent, null); assert.equal(fail.error, 'session/writer-held');
+  const thrown = await ensureHeartbeatAgent({ list: () => [] }, { resolveAgent: async () => { throw new Error('boom'); } }, 'main-session');
+  assert.equal(thrown.agent, null); assert.equal(thrown.error, 'boom');
 });
 
 test('V4 heartbeat: picks root main agent from list() or roots()', () => {

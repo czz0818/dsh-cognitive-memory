@@ -1,5 +1,7 @@
 # V3_REFLECTION
 
+- 2026-12-25 20:10：主动心跳在 idle 时 agents.list() 无 live agent；仅靠 followup 只能会话活跃时投递（喝水提醒因此迟到35分钟）。正确唤醒路径是 sessionController.resolveAgent(sessionId)（内部做 preset/model setup 并 resume），插件需通过 agent/pre-step 记住 lastMainSessionId，heartbeat 无 live agent 时调用；加 heartbeatBusy 防异步重入重复发送。
+
 - 2026-12-25 20:04：DSH 0.2.3 的 ctx.agents 文档列出 get/list，roots() 并非稳定 API；心跳找主 agent 应用 agents.list()（兼容 roots()）。另：心跳在无活跃主 agent（candidates=0）时无法投递，应写 proactive_failed 并可考虑 agents.resume 或延后重试；不能只加 UserMessage.id。
 
 - 2026-12-24 22:36：Supermemory 服务端只读桥接通过 DSH 凭据服务 `resolve('SUPERMEMORY_API_KEY')` 获取 key，不读本地文件、不打印/不返回 key；只调用 `/ns/<tag>/search` 只读接口；响应错误只报状态码，不回显响应体，避免误泄漏。默认 containerTag 从插件默认 `dsh_personal` 出发，baseURL 可用 env 覆盖；重启 DSH 后由 `/v3/unified/sources` 的 available 反映 key 是否可用。
